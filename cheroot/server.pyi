@@ -2,34 +2,13 @@ import typing as _t
 
 __all__ = (
     'ChunkedRFile',
-    'DropUnderscoreHeaderReader',
     'Gateway',
     'HTTPConnection',
     'HTTPRequest',
     'HTTPServer',
-    'HeaderReader',
     'KnownLengthRFile',
-    'SizeCheckWrapper',
     'get_ssl_adapter_class',
 )
-
-class HeaderReader:
-    def __call__(self, rfile, hdict: _t.Any | None = ...): ...
-
-class DropUnderscoreHeaderReader(HeaderReader): ...
-
-class SizeCheckWrapper:
-    rfile: _t.Any
-    maxlen: _t.Any
-    bytes_read: int
-    def __init__(self, rfile, maxlen) -> None: ...
-    def read(self, size: _t.Any | None = ...): ...
-    def readline(self, size: _t.Any | None = ...): ...
-    def readlines(self, sizehint: int = ...): ...
-    def close(self) -> None: ...
-    def __iter__(self): ...
-    def __next__(self): ...
-    next: _t.Any
 
 class KnownLengthRFile:
     rfile: _t.Any
@@ -65,7 +44,6 @@ class HTTPRequest:
     ready: bool
     close_connection: bool
     chunked_write: bool
-    header_reader: _t.Any
     started_request: bool
     scheme: bytes
     response_protocol: str
