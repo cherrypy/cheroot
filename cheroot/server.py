@@ -91,7 +91,6 @@ from ._compat import IS_PPC, bton
 from .makefile import MakeFile, StreamWriter
 from .workers import threadpool
 
-
 __all__ = (
     'ChunkedRFile',
     'DropUnderscoreHeaderReader',
@@ -108,7 +107,6 @@ __all__ = (
 IS_WINDOWS = platform.system() == 'Windows'
 """Flag indicating whether the app is running under Windows."""
 
-
 IS_GAE = os.getenv('SERVER_SOFTWARE', '').startswith('Google App Engine/')
 """Flag indicating whether the app is running in GAE env.
 
@@ -117,10 +115,8 @@ https://cloud.google.com/appengine/docs/standard/python/tools
 /using-local-server#detecting_application_runtime_environment
 """
 
-
 IS_UID_GID_RESOLVABLE = not IS_WINDOWS and not IS_GAE
 """Indicates whether UID/GID resolution's available under current platform."""
-
 
 if IS_UID_GID_RESOLVABLE:
     try:
@@ -138,13 +134,11 @@ if IS_UID_GID_RESOLVABLE:
 else:
     grp, pwd, struct = None, None, None
 
-
 if IS_WINDOWS and hasattr(socket, 'AF_INET6'):
     if not hasattr(socket, 'IPPROTO_IPV6'):
         socket.IPPROTO_IPV6 = 41
     if not hasattr(socket, 'IPV6_V6ONLY'):
         socket.IPV6_V6ONLY = 27
-
 
 if not hasattr(socket, 'SO_PEERCRED'):
     """
@@ -153,7 +147,6 @@ if not hasattr(socket, 'SO_PEERCRED'):
     specific value could be derived from platform.processor()
     """
     socket.SO_PEERCRED = 21 if IS_PPC else 17
-
 
 LF = b'\n'
 CRLF = b'\r\n'
@@ -196,7 +189,6 @@ comma_separated_headers = [
     b'Warning',
     b'WWW-Authenticate',
 ]
-
 
 if not hasattr(logging, 'statistics'):
     logging.statistics = {}
@@ -593,7 +585,7 @@ class ChunkedRFile(RFile):
             raise ValueError(
                 "Bad chunked transfer coding (expected '\\r\\n', "
                 'got ' + repr(crlf) + ')',
-                )
+            )
 
     def read(self, size=None):
         """Read a chunk from ``rfile`` buffer and return it.
@@ -833,7 +825,7 @@ class HTTPRequest:
                     self.inheaders[header[0]] = header[1]
 
                 if (b'transfer-encoding' in self.inheaders and
-                    self.inheaders[b'transfer-encoding'].lower() == b"chunked"):
+                        self.inheaders[b'transfer-encoding'].lower() == b"chunked"):
                     self.chunked_read = True
 
                 if self.h_conn.they_are_waiting_for_100_continue:
@@ -974,7 +966,6 @@ class HTTPRequest:
                            http_version=self.response_protocol[5:], reason=self.status[3:])
         res_bytes = self.h_conn.send(res)
         self.conn.wfile.write(res_bytes)
-
 
 
 class HTTPConnection:
