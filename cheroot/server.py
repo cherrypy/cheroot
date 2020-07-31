@@ -81,7 +81,6 @@ import traceback as traceback_
 import urllib.parse
 from functools import lru_cache
 from warnings import warn as _warn
-import h11
 from abc import ABC, abstractmethod
 
 import h11
