@@ -51,7 +51,7 @@ requires-python = ">= 3.8"
 dependencies = [
   "more_itertools >= 2.6",
   "jaraco.functools",
-  "h11",
+  "h11 > 0.9.0",
 ]
 dynamic = [
   "version",
