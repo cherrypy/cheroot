@@ -214,6 +214,13 @@ class Gateway(server.Gateway):
         if not self.started_response:
             raise RuntimeError('WSGI write called before start_response.')
 
+        if self.req.method == b'HEAD':
+            # A HEAD response must never have a body, even if the
+            # application yields one; h11 itself enforces this and
+            # rejects any Data event sent after a HEAD response.
+            self.req.ensure_headers_sent()
+            return
+
         chunklen = len(chunk)
         rbo = self.remaining_bytes_out
         if rbo is not None and chunklen > rbo:
