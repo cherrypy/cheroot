@@ -79,9 +79,9 @@ import threading
 import time
 import traceback as traceback_
 import urllib.parse
+from abc import ABC, abstractmethod
 from functools import lru_cache
 from warnings import warn as _warn
-from abc import ABC, abstractmethod
 
 import h11
 
@@ -89,6 +89,7 @@ from . import __version__, connections, errors
 from ._compat import IS_PPC, bton
 from .makefile import MakeFile, StreamWriter
 from .workers import threadpool
+
 
 __all__ = (
     'ChunkedRFile',
@@ -201,7 +202,10 @@ class RFile(ABC):
             return
 
         mini_headers = ()
-        go_ahead = h11.InformationalResponse(status_code=100, headers=mini_headers)
+        go_ahead = h11.InformationalResponse(
+            status_code=100,
+            headers=mini_headers,
+        )
         bytes_out = self.conn.send(go_ahead)
         self.wfile.write(bytes_out)
 
@@ -213,8 +217,7 @@ class RFile(ABC):
         evt = self._get_event()
         if isinstance(evt, h11.Data):
             return bytes(evt.data)
-        else:
-            return b''
+        return b''
 
     @abstractmethod
     def read(self, size=None):
@@ -349,7 +352,10 @@ class ChunkedRFile(RFile):
 
     def _read_trailers(self):
         end_states = (h11.DONE, h11.ERROR, h11.MUST_CLOSE, h11.CLOSED)
-        while not self.has_read_trailers and self.conn.their_state not in end_states:
+        while (
+            not self.has_read_trailers
+            and self.conn.their_state not in end_states
+        ):
             line = self.rfile.readline()
             # TODO: We currently throw away trailing headers
             # This is currently in line with how cheroot handles trailers, but we should
@@ -612,7 +618,10 @@ class HTTPRequest:
         event = self.h_conn.next_event()
         while event is h11.NEED_DATA and read_new:
             if self.h_conn.they_are_waiting_for_100_continue:
-                go_ahead = h11.InformationalResponse(status_code=100, headers=())
+                go_ahead = h11.InformationalResponse(
+                    status_code=100,
+                    headers=(),
+                )
                 bytes_out = self.h_conn.send(go_ahead)
                 self.conn.wfile.write(bytes_out)
             line = self.conn.rfile.readline()
@@ -627,7 +636,9 @@ class HTTPRequest:
             if isinstance(req_line, h11.Request):
                 self.started_request = True
                 self.uri = req_line.target
-                scheme, authority, path, qs, fragment = urllib.parse.urlsplit(self.uri)  # noqa
+                scheme, authority, path, qs, fragment = urllib.parse.urlsplit(
+                    self.uri,
+                )  # noqa
                 self.qs = qs
                 self.method = req_line.method
                 self.request_protocol = b'HTTP/%s' % req_line.http_version
@@ -640,13 +651,17 @@ class HTTPRequest:
                     self.inheaders[header[0]] = header[1]
 
                 if (
-                    b'transfer-encoding' in self.inheaders and
-                    self.inheaders[b'transfer-encoding'].lower() == b'chunked'
+                    b'transfer-encoding' in self.inheaders
+                    and self.inheaders[b'transfer-encoding'].lower()
+                    == b'chunked'
                 ):
                     self.chunked_read = True
 
                 if self.h_conn.they_are_waiting_for_100_continue:
-                    go_ahead = h11.InformationalResponse(status_code=100, headers=())
+                    go_ahead = h11.InformationalResponse(
+                        status_code=100,
+                        headers=(),
+                    )
                     bytes_out = self.h_conn.send(go_ahead)
                     self.conn.wfile.write(bytes_out)
                 if fragment:
@@ -681,7 +696,9 @@ class HTTPRequest:
         if self.chunked_read:
             self.rfile = ChunkedRFile(
                 self.h_conn,
-                self.conn.rfile, self.conn.wfile, mrbs,
+                self.conn.rfile,
+                self.conn.wfile,
+                mrbs,
             )
         else:
             cl = int(self.inheaders.get(b'content-length', 0))
@@ -695,7 +712,9 @@ class HTTPRequest:
                 return
             self.rfile = KnownLengthRFile(
                 self.h_conn,
-                self.conn.rfile, self.conn.wfile, cl,
+                self.conn.rfile,
+                self.conn.wfile,
+                cl,
             )
 
         if self.h_conn.client_is_waiting_for_100_continue:
@@ -709,7 +728,7 @@ class HTTPRequest:
         try:
             self.server.gateway(self).respond()
             self.ready and self.ensure_headers_sent()
-        except errors.MaxSizeExceeded as e:
+        except errors.MaxSizeExceeded:
             self.simple_response(413, 'Request Entity Too Large')
             self.close_connection = True
             return
@@ -782,20 +801,26 @@ class HTTPRequest:
         status = int(self.status[:3])
 
         if b'date' not in hkeys:
-            self.outheaders.append((
-                b'date',
-                email.utils.formatdate(usegmt=True).encode('ISO-8859-1'),
-            ))
+            self.outheaders.append(
+                (
+                    b'date',
+                    email.utils.formatdate(usegmt=True).encode('ISO-8859-1'),
+                ),
+            )
 
         if b'server' not in hkeys:
-            self.outheaders.append((
-                b'server',
-                self.server.server_name.encode('ISO-8859-1'),
-            ))
+            self.outheaders.append(
+                (
+                    b'server',
+                    self.server.server_name.encode('ISO-8859-1'),
+                ),
+            )
 
         res = h11.Response(
-            status_code=status, headers=self.outheaders,
-            http_version=self.response_protocol[5:], reason=self.status[3:],
+            status_code=status,
+            headers=self.outheaders,
+            http_version=self.response_protocol[5:],
+            reason=self.status[3:],
         )
         res_bytes = self.h_conn.send(res)
         self.conn.wfile.write(res_bytes)
@@ -1196,7 +1221,7 @@ class HTTPServer:
         self.server_name = server_name
         self.peercreds_enabled = peercreds_enabled
         self.peercreds_resolve_enabled = (
-                peercreds_resolve_enabled and peercreds_enabled
+            peercreds_resolve_enabled and peercreds_enabled
         )
         self.reuse_port = reuse_port
         self.clear_stats()

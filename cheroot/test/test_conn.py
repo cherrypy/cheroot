@@ -13,8 +13,6 @@ from re import match as _matches_pattern
 
 import pytest
 
-from jaraco.text import trim, unwrap
-
 import cheroot.server
 from cheroot._compat import IS_CI, IS_MACOS, IS_PYPY, IS_WINDOWS
 from cheroot.test import helper, webtest
@@ -353,8 +351,6 @@ def test_streaming_11(test_client, set_cl):
         True,  # With Content-Length
     ),
 )
-
-
 @pytest.mark.xfail(reason='h11 does not support HTTP/1.0 keep-alive')
 def test_streaming_10(test_client, set_cl):
     """Test serving of streaming responses with HTTP/1.0 protocol."""
@@ -443,8 +439,6 @@ def test_streaming_10(test_client, set_cl):
         ),
     ),
 )
-
-
 @pytest.mark.xfail(reason='h11 does not support HTTP/1.0 keepalive')
 def test_keepalive(test_client, http_server_protocol):
     """Test Keep-Alive enabled connections."""
