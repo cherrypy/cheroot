@@ -192,12 +192,14 @@ if not hasattr(logging, 'statistics'):
 
 
 class RFile(ABC):
+    """Base class wrapping a readable file-like object for h11 requests."""
+
     def __init__(self, rfile, wfile, conn):
         self.rfile = rfile
         self.wfile = wfile
         self.conn = conn
 
-    def _send_100_if_needed(self):
+    def _send_continue_if_needed(self):
         if not self.conn.they_are_waiting_for_100_continue:
             return
 
@@ -262,7 +264,7 @@ class KnownLengthRFile(RFile):
             size = self.remaining
         else:
             size = min(size, self.remaining)
-        self._send_100_if_needed()
+        self._send_continue_if_needed()
         data = self.rfile.read(size)
         data = self._handle_input(data)
         self.remaining -= len(data)
@@ -284,7 +286,7 @@ class KnownLengthRFile(RFile):
         else:
             size = min(size, self.remaining)
 
-        self._send_100_if_needed()
+        self._send_continue_if_needed()
         data = self.rfile.readline(size)
         data = self._handle_input(data)
         self.remaining -= len(data)
@@ -302,7 +304,7 @@ class KnownLengthRFile(RFile):
         # Shamelessly stolen from StringIO
         total = 0
         lines = []
-        self._send_100_if_needed()
+        self._send_continue_if_needed()
         line = self.readline(sizehint)
         while line:
             data = self._handle_input(line)
@@ -319,7 +321,7 @@ class KnownLengthRFile(RFile):
 
     def __next__(self):
         """Generate next file chunk."""
-        self._send_100_if_needed()
+        self._send_continue_if_needed()
         data = next(self.rfile)
         data = self._handle_input(data)
         self.remaining -= len(data)
@@ -340,7 +342,7 @@ class ChunkedRFile(RFile):
     :param int bufsize: size of the buffer used to read the file
     """
 
-    def __init__(self, h_conn, rfile, wfile, maxlen, bufsize=8192):
+    def __init__(self, h_conn, rfile, wfile, maxlen, *, bufsize=8192):
         """Initialize ChunkedRFile instance."""
         super(ChunkedRFile, self).__init__(rfile, wfile, h_conn)
         self.maxlen = maxlen
@@ -357,9 +359,9 @@ class ChunkedRFile(RFile):
             and self.conn.their_state not in end_states
         ):
             line = self.rfile.readline()
-            # TODO: We currently throw away trailing headers
-            # This is currently in line with how cheroot handles trailers, but we should
-            # create a way to return these back to the request object
+            # TODO: We currently throw away trailing headers. This is
+            # currently in line with how cheroot handles trailers, but we
+            # should create a way to return these back to the request object
             self._handle_input(line)
         self.has_read_trailers = True
 
@@ -367,7 +369,7 @@ class ChunkedRFile(RFile):
         if self.closed:
             return
 
-        self._send_100_if_needed()
+        self._send_continue_if_needed()
         line = self.rfile.readline()
 
         # ignore handle_input output, since it won't return this data to us
@@ -607,9 +609,10 @@ class HTTPRequest:
         self.strict_mode = strict_mode
 
     def _process_next_h11_event(self, read_new=True):
-        """Instruct h11 to process data in its buffer and return any events it has available.
+        """Instruct h11 to process data in its buffer and return any events.
 
-        :param read_new: If the method should attempt to read new lines to find an event
+        :param read_new: If the method should attempt to read new lines
+            to find an event
         :type read_new: bool
         :return: An h11 event
         """
@@ -629,7 +632,10 @@ class HTTPRequest:
             event = self.h_conn.next_event()
         return event
 
-    def parse_request(self):
+    # Complexity ported over from the original request-target validation
+    # in read_request_line() on main; h11 doesn't make these policy
+    # decisions itself, so they have to live here.
+    def parse_request(self):  # noqa: C901  # FIXME
         """Parse the next HTTP request start-line and message-headers."""
         try:
             req_line = self._process_next_h11_event()
@@ -639,7 +645,7 @@ class HTTPRequest:
                 self.method = req_line.method
                 scheme, authority, path, qs, fragment = urllib.parse.urlsplit(
                     self.uri,
-                )  # noqa
+                )
 
                 uri_is_absolute_form = scheme or authority
 
@@ -777,13 +783,11 @@ class HTTPRequest:
             }
             err_str = [v for k, v in err_map.items() if k in e.args[0]]
             err_str = str(e) if len(err_str) == 0 else err_str[0]
-            try:
+            # The peer may already be gone; nothing we can do about that.
+            with contextlib.suppress(OSError, errors.FatalSSLAlert):
                 self.simple_response(e.error_status_hint or 400, err_str)
-            except (OSError, errors.FatalSSLAlert):
-                # The peer is already gone; nothing we can do about that.
-                pass
 
-    def respond(self):
+    def respond(self):  # noqa: C901  # FIXME
         """Call the gateway and write its iterable output."""
         mrbs = self.server.max_request_body_size
         if self.chunked_read:
@@ -838,7 +842,7 @@ class HTTPRequest:
                 self.h_conn.send_failed()
 
         # If we haven't sent our end-of-message data, send it now
-        if self.h_conn.our_state not in (h11.DONE, h11.ERROR):
+        if self.h_conn.our_state not in {h11.DONE, h11.ERROR}:
             bytes_out = self.h_conn.send(h11.EndOfMessage())
             self.conn.wfile.write(bytes_out)
 
