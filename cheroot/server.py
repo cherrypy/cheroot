@@ -1241,8 +1241,9 @@ class HTTPRequest:
     def _drain_unread_request_body(self):
         if self.chunked_read:
             if not self.rfile.closed:
-                while self.rfile.read(self.rfile.bufsize):
-                    pass
+                chunk = self.rfile.read(self.rfile.bufsize)
+                while chunk:
+                    chunk = self.rfile.read(self.rfile.bufsize)
             return
 
         # Read any remaining request body data on the socket.

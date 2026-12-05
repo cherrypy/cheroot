@@ -1664,8 +1664,8 @@ def _send_raw_http(
     return b''.join(chunks)
 
 
-def test_chunked_trailers_pipelined_keepalive(test_client: _t.Any) -> None:
-    """Consume chunked trailers so pipelined requests stay framed."""
+def test_chunked_trailers_multi_keepalive(test_client: _t.Any) -> None:
+    """Consume chunked trailers so subsequent keep-alive requests stay framed."""
     host = test_client.get_connection().host
     req1 = (
         f'POST /upload HTTP/1.1\r\n'
@@ -1691,7 +1691,7 @@ def test_chunked_trailers_pipelined_keepalive(test_client: _t.Any) -> None:
     assert b'400 Bad Request' not in raw
 
 
-def test_chunked_unread_body_with_trailers_keepalive(
+def test_chunked_unread_trailers_keepalive(
     test_client: _t.Any,
 ) -> None:
     """Drain unread chunked bodies and trailers before the next request."""
@@ -1723,7 +1723,10 @@ def test_chunked_unread_body_with_trailers_keepalive(
     (
         (b'-1\r\nGET /pov HTTP/1.1\r\nHost: localhost\r\n\r\n', True),
         (b'0x5\r\nhello\r\n0\r\n\r\n', True),
-        (b'5_0\r\n' + b'x' * 80 + b'\r\n0\r\n\r\n', True),
+        (
+            b''.join((b'5_0\r\n', b'x' * 80, b'\r\n0\r\n\r\n')),
+            True,
+        ),
         (b'+5\r\nhello\r\n0\r\n\r\n', True),
         (b'5\r\nhello\r\n0\r\nNotAHeader\r\n\r\n', False),
         (b'5\r\nhello\r\n0\r\nBad Name: val\r\n\r\n', False),
@@ -1734,6 +1737,7 @@ def test_chunked_unread_body_with_trailers_keepalive(
 def test_chunked_malformed_requests(
     test_client: _t.Any,
     chunk_payload: bytes,
+    *,
     half_close: bool,
 ) -> None:
     """Reject malformed chunk sizes and trailer lines with 400."""
@@ -1757,20 +1761,17 @@ def test_chunked_malformed_requests(
 def test_chunked_oversized_trailers(test_client: _t.Any) -> None:
     """Reject chunked trailers exceeding max_request_body_size with 413."""
     host = test_client.get_connection().host
-    oversized_trailer = b'X-Large: ' + (b'a' * 1005) + b'\r\n'
-    payload = (
-        (
-            f'POST /upload HTTP/1.1\r\n'
-            f'Host: {host}\r\n'
-            f'Transfer-Encoding: chunked\r\n'
-            f'Trailer: X-Large\r\n'
-            f'\r\n'
-            f'5\r\nhello\r\n'
-            f'0\r\n'
-        ).encode('ascii')
-        + oversized_trailer
-        + b'\r\n'
-    )
+    oversized_trailer = b''.join((b'X-Large: ', b'a' * 1005, b'\r\n'))
+    head = (
+        f'POST /upload HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'Trailer: X-Large\r\n'
+        f'\r\n'
+        f'5\r\nhello\r\n'
+        f'0\r\n'
+    ).encode('ascii')
+    payload = b''.join((head, oversized_trailer, b'\r\n'))
 
     raw = _send_raw_http(test_client, payload)
     assert raw.startswith(b'HTTP/1.1 413 Request Entity Too Large\r\n')
