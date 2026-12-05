@@ -914,7 +914,7 @@ class HTTPRequest:
             status_code=status,
             headers=self.outheaders,
             http_version=self.response_protocol[5:],
-            reason=self.status[3:],
+            reason=self.status[3:].lstrip(),
         )
         res_bytes = self.h_conn.send(res)
         self.conn.wfile.write(res_bytes)
