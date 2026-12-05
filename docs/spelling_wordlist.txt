@@ -86,7 +86,6 @@ systemd
 teardown
 templated
 threadpool
-Tidelift
 TLS
 Towncrier
 tox
