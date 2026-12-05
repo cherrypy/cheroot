@@ -294,6 +294,7 @@ repos:
     name: MyPy stubtest
     additional_dependencies:
     - .
+    - h11 >= 0.10.0
     - jaraco.functools
     - pyOpenSSL
     # FIXME: Python 3.13+ causes a lot of
@@ -325,6 +326,7 @@ repos:
   hooks:
   - id: pylint
     additional_dependencies:
+    - h11 >= 0.10.0
     - jaraco.context
     - jaraco.functools
     - jaraco.text
