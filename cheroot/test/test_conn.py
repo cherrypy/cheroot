@@ -15,8 +15,6 @@ from re import match as _matches_pattern
 
 import pytest
 
-from jaraco.text import trim, unwrap
-
 import cheroot.server
 from cheroot._compat import IS_CI, IS_MACOS, IS_PYPY, IS_WINDOWS
 from cheroot.test import helper, webtest
@@ -1683,10 +1681,7 @@ def test_chunked_trailers_pipelined_keepalive(test_client: _t.Any) -> None:
         f'\r\n'
     ).encode('ascii')
     req2 = (
-        f'GET /pov HTTP/1.1\r\n'
-        f'Host: {host}\r\n'
-        f'Connection: close\r\n'
-        f'\r\n'
+        f'GET /pov HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n'
     ).encode('ascii')
 
     raw = _send_raw_http(test_client, req1 + req2)
@@ -1713,10 +1708,7 @@ def test_chunked_unread_body_with_trailers_keepalive(
         f'\r\n'
     ).encode('ascii')
     req2 = (
-        f'GET /pov HTTP/1.1\r\n'
-        f'Host: {host}\r\n'
-        f'Connection: close\r\n'
-        f'\r\n'
+        f'GET /pov HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n'
     ).encode('ascii')
 
     raw = _send_raw_http(test_client, req1 + req2)
@@ -1767,14 +1759,18 @@ def test_chunked_oversized_trailers(test_client: _t.Any) -> None:
     host = test_client.get_connection().host
     oversized_trailer = b'X-Large: ' + (b'a' * 1005) + b'\r\n'
     payload = (
-        f'POST /upload HTTP/1.1\r\n'
-        f'Host: {host}\r\n'
-        f'Transfer-Encoding: chunked\r\n'
-        f'Trailer: X-Large\r\n'
-        f'\r\n'
-        f'5\r\nhello\r\n'
-        f'0\r\n'
-    ).encode('ascii') + oversized_trailer + b'\r\n'
+        (
+            f'POST /upload HTTP/1.1\r\n'
+            f'Host: {host}\r\n'
+            f'Transfer-Encoding: chunked\r\n'
+            f'Trailer: X-Large\r\n'
+            f'\r\n'
+            f'5\r\nhello\r\n'
+            f'0\r\n'
+        ).encode('ascii')
+        + oversized_trailer
+        + b'\r\n'
+    )
 
     raw = _send_raw_http(test_client, payload)
     assert raw.startswith(b'HTTP/1.1 413 Request Entity Too Large\r\n')
