@@ -162,6 +162,12 @@ ASTERISK = b'*'
 FORWARD_SLASH = b'/'
 QUOTED_SLASH = b'%2F'
 QUOTED_SLASH_REGEX = re.compile(b''.join((b'(?i)', QUOTED_SLASH)))
+_CHUNK_SIZE_REGEX = re.compile(rb'[0-9A-Fa-f]+')
+_HEADER_NAME_REGEX = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+
+
+class _MalformedChunkedData(ValueError):
+    """Raised when chunked request framing or trailer lines are invalid."""
 
 
 _STOPPING_FOR_INTERRUPT = Exception()  # sentinel used during shutdown
@@ -484,48 +490,78 @@ class ChunkedRFile:
         self.buffer = EMPTY
         self.bufsize = bufsize
         self.closed = False
+        self._trailer_lines = []
+        self._trailers_read = False
+
+    def _readline_checked(self):
+        if not self.maxlen:
+            line = self.rfile.readline()
+            self.bytes_read += len(line)
+            return line
+
+        res = []
+        while True:
+            remaining = self.maxlen - self.bytes_read + 1
+            chunk = self.rfile.readline(min(256, max(1, remaining)))
+            self.bytes_read += len(chunk)
+            if self.bytes_read > self.maxlen:
+                raise errors.MaxSizeExceeded(
+                    'Request Entity Too Large',
+                    self.maxlen,
+                )
+            res.append(chunk)
+            if not chunk or chunk[-1:] == LF:
+                return EMPTY.join(res)
 
     def _fetch(self):
         if self.closed:
             return
 
-        line = self.rfile.readline()
-        self.bytes_read += len(line)
+        line = self._readline_checked()
+        if not line:
+            raise _MalformedChunkedData("Bad chunked transfer size: b''")
+        if not line.endswith(CRLF):
+            raise _MalformedChunkedData('HTTP requires CRLF terminators')
 
-        if self.maxlen and self.bytes_read > self.maxlen:
+        chunk_line = line[:-2]
+        chunk_size_part, *chunk_ext = chunk_line.split(SEMICOLON, 1)
+        if chunk_ext:
+            chunk_size_part = chunk_size_part.rstrip(SPACE + TAB)
+
+        if not _CHUNK_SIZE_REGEX.fullmatch(chunk_size_part):
+            raise _MalformedChunkedData(
+                f'Bad chunked transfer size: {chunk_size_part!r}',
+            )
+        chunk_size = int(chunk_size_part, 16)
+
+        if chunk_size == 0:
+            self.closed = True
+            self._consume_trailers()
+            return
+
+        # if chunk_ext: chunk_extension = chunk_ext[0]
+
+        if self.maxlen and self.bytes_read + chunk_size > self.maxlen:
             raise errors.MaxSizeExceeded(
                 'Request Entity Too Large',
                 self.maxlen,
             )
-
-        line = line.strip().split(SEMICOLON, 1)
-
-        try:
-            chunk_size = line.pop(0)
-            chunk_size = int(chunk_size, 16)
-        except ValueError:
-            raise ValueError(
-                f'Bad chunked transfer size: {chunk_size!r}',
-            )
-
-        if chunk_size <= 0:
-            self.closed = True
-            return
-
-        # if line: chunk_extension = line[0]
-
-        if self.maxlen and self.bytes_read + chunk_size > self.maxlen:
-            raise IOError('Request Entity Too Large')
 
         chunk = self.rfile.read(chunk_size)
         self.bytes_read += len(chunk)
         self.buffer += chunk
 
         crlf = self.rfile.read(2)
+        self.bytes_read += len(crlf)
         if crlf != CRLF:
-            raise ValueError(
+            raise _MalformedChunkedData(
                 "Bad chunked transfer coding (expected '\\r\\n', "
                 'got ' + repr(crlf) + ')',
+            )
+        if self.maxlen and self.bytes_read > self.maxlen:
+            raise errors.MaxSizeExceeded(
+                'Request Entity Too Large',
+                self.maxlen,
             )
 
     def read(self, size=None):
@@ -622,6 +658,37 @@ class ChunkedRFile:
             line = self.readline(sizehint)
         return lines
 
+    def _iter_trailer_lines(self):
+        has_prior_header = False
+        while True:
+            line = self._readline_checked()
+            if not line:
+                # No more data--illegal end of headers
+                raise _MalformedChunkedData('Illegal end of headers.')
+
+            if line == CRLF:
+                # Normal end of headers
+                break
+            if not line.endswith(CRLF):
+                raise _MalformedChunkedData('HTTP requires CRLF terminators')
+
+            if line[:1] in {SPACE, TAB}:
+                if not has_prior_header:
+                    raise _MalformedChunkedData('Illegal header line.')
+            else:
+                if COLON not in line:
+                    raise _MalformedChunkedData('Illegal header line.')
+                name, _ = line.split(COLON, 1)
+                if not _HEADER_NAME_REGEX.fullmatch(name):
+                    raise _MalformedChunkedData('Illegal header line.')
+                has_prior_header = True
+
+            yield line
+
+    def _consume_trailers(self):
+        self._trailer_lines = list(self._iter_trailer_lines())
+        self._trailers_read = True
+
     def read_trailer_lines(self):
         """Read HTTP headers and yield them.
 
@@ -634,23 +701,11 @@ class ChunkedRFile:
                 'Cannot read trailers until the request body has been read.',
             )
 
-        while True:
-            line = self.rfile.readline()
-            if not line:
-                # No more data--illegal end of headers
-                raise ValueError('Illegal end of headers.')
+        if self._trailers_read:
+            yield from self._trailer_lines
+            return
 
-            self.bytes_read += len(line)
-            if self.maxlen and self.bytes_read > self.maxlen:
-                raise IOError('Request Entity Too Large')
-
-            if line == CRLF:
-                # Normal end of headers
-                break
-            if not line.endswith(CRLF):
-                raise ValueError('HTTP requires CRLF terminators')
-
-            yield line
+        yield from self._iter_trailer_lines()
 
     def close(self):
         """Release resources allocated for ``rfile``."""
@@ -1108,8 +1163,25 @@ class HTTPRequest:
                 return
             self.rfile = KnownLengthRFile(self.conn.rfile, cl)
 
-        self.server.gateway(self).respond()
-        self.ready and self.ensure_headers_sent()
+        try:
+            self.server.gateway(self).respond()
+            self.ready and self.ensure_headers_sent()
+        except errors.MaxSizeExceeded:
+            if not self.sent_headers:
+                self.simple_response(
+                    '413 Request Entity Too Large',
+                    'The entity sent with the request exceeds the '
+                    'maximum allowed bytes.',
+                )
+                return
+            self.close_connection = True
+            raise
+        except _MalformedChunkedData as ex:
+            self.close_connection = True
+            if not self.sent_headers:
+                self.simple_response('400 Bad Request', ex.args[0])
+                return
+            raise
 
         if self.chunked_write:
             self.conn.wfile.write(b'0\r\n\r\n')
@@ -1166,6 +1238,29 @@ class HTTPRequest:
         else:
             self.conn.wfile.write(chunk)
 
+    def _drain_unread_request_body(self):
+        if self.chunked_read:
+            if not self.rfile.closed:
+                while self.rfile.read(self.rfile.bufsize):
+                    pass
+            return
+
+        # Read any remaining request body data on the socket.
+        # "If an origin server receives a request that does not include an
+        # Expect request-header field with the "100-continue" expectation,
+        # the request includes a request body, and the server responds
+        # with a final status code before reading the entire request body
+        # from the transport connection, then the server SHOULD NOT close
+        # the transport connection until it has read the entire request,
+        # or until the client closes the connection. Otherwise, the client
+        # might not reliably receive the response message. However, this
+        # requirement is not be construed as preventing a server from
+        # defending itself against denial-of-service attacks, or from
+        # badly broken client implementations."
+        remaining = getattr(self.rfile, 'remaining', 0)
+        if remaining > 0:
+            self.rfile.read(remaining)
+
     def send_headers(self):  # noqa: C901  # FIXME
         """Assert, process, and send the HTTP response message-headers.
 
@@ -1220,22 +1315,12 @@ class HTTPRequest:
                 ),
             )
 
-        if (not self.close_connection) and (not self.chunked_read):
-            # Read any remaining request body data on the socket.
-            # "If an origin server receives a request that does not include an
-            # Expect request-header field with the "100-continue" expectation,
-            # the request includes a request body, and the server responds
-            # with a final status code before reading the entire request body
-            # from the transport connection, then the server SHOULD NOT close
-            # the transport connection until it has read the entire request,
-            # or until the client closes the connection. Otherwise, the client
-            # might not reliably receive the response message. However, this
-            # requirement is not be construed as preventing a server from
-            # defending itself against denial-of-service attacks, or from
-            # badly broken client implementations."
-            remaining = getattr(self.rfile, 'remaining', 0)
-            if remaining > 0:
-                self.rfile.read(remaining)
+        if not self.close_connection:
+            try:
+                self._drain_unread_request_body()
+            except (errors.MaxSizeExceeded, _MalformedChunkedData):
+                self.sent_headers = False
+                raise
 
         if b'date' not in hkeys:
             self.outheaders.append(

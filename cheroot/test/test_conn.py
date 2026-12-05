@@ -2,10 +2,12 @@
 
 import errno
 import http.client
+import io
 import logging
 import socket
 import time
 import traceback as traceback_
+import typing as _t
 import urllib.request
 from collections import namedtuple
 from contextlib import suppress as _suppress_exceptions
@@ -1366,15 +1368,6 @@ def test_No_Message_Body(test_client):
     http_connection.close()
 
 
-@pytest.mark.xfail(
-    reason=unwrap(
-        trim("""
-        Headers from earlier request leak into the request
-        line for a subsequent request, resulting in 400
-        instead of 413. See cherrypy/cheroot#69 for details.
-        """),
-    ),
-)
 def test_Chunked_Encoding(test_client):
     """Test HTTP uploads with chunked transfer-encoding."""
     # Initialize a persistent HTTP connection
@@ -1401,7 +1394,7 @@ def test_Chunked_Encoding(test_client):
     actual_status = int(status_line[:3])
     assert actual_status == 200
     assert status_line[4:] == 'OK'
-    expected_resp_body = ("thanks for '%s'" % b'xx\r\nxxxxyyyyy').encode()
+    expected_resp_body = b"thanks for 'xx\r\nxxxxyyyyy'"
     assert actual_resp_body == expected_resp_body
 
     # Try a chunked request that exceeds server.max_request_body_size.
@@ -1648,3 +1641,164 @@ def test_invalid_selected_connection(test_client, monkeypatch):
     time.sleep(test_client.server_instance.expiration_interval * 2)
     assert faux_select.os_error_triggered
     assert faux_get_map.conn_closed
+
+
+def _send_raw_http(
+    test_client: _t.Any,
+    payload: bytes,
+    *,
+    half_close: bool = False,
+) -> bytes:
+    """Send raw bytes over TCP and read until the server closes."""
+    conn = test_client.get_connection()
+    addr = (conn.host, conn.port)
+    conn.close()
+    chunks: list[bytes] = []
+    with socket.create_connection(addr, timeout=2.0) as sock:
+        sock.sendall(payload)
+        if half_close:
+            sock.shutdown(socket.SHUT_WR)
+        while True:
+            data = sock.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+    return b''.join(chunks)
+
+
+def test_chunked_trailers_pipelined_keepalive(test_client: _t.Any) -> None:
+    """Consume chunked trailers so pipelined requests stay framed."""
+    host = test_client.get_connection().host
+    req1 = (
+        f'POST /upload HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'Trailer: X-Checksum, X-Signature\r\n'
+        f'\r\n'
+        f'5\r\nhello\r\n'
+        f'6\r\n world\r\n'
+        f'0\r\n'
+        f'X-Checksum: abc123\r\n'
+        f'X-Signature: deadbeef\r\n'
+        f'\r\n'
+    ).encode('ascii')
+    req2 = (
+        f'GET /pov HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Connection: close\r\n'
+        f'\r\n'
+    ).encode('ascii')
+
+    raw = _send_raw_http(test_client, req1 + req2)
+    assert raw.count(b'HTTP/1.1 200 OK\r\n') == 2
+    assert b"thanks for 'hello world'" in raw
+    assert pov.encode('ascii') in raw
+    assert b'400 Bad Request' not in raw
+
+
+def test_chunked_unread_body_with_trailers_keepalive(
+    test_client: _t.Any,
+) -> None:
+    """Drain unread chunked bodies and trailers before the next request."""
+    host = test_client.get_connection().host
+    req1 = (
+        f'POST /err_before_read HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'Trailer: X-Checksum\r\n'
+        f'\r\n'
+        f'5\r\nhello\r\n'
+        f'0\r\n'
+        f'X-Checksum: abc123\r\n'
+        f'\r\n'
+    ).encode('ascii')
+    req2 = (
+        f'GET /pov HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Connection: close\r\n'
+        f'\r\n'
+    ).encode('ascii')
+
+    raw = _send_raw_http(test_client, req1 + req2)
+    assert b'HTTP/1.1 500 Internal Server Error\r\n' in raw
+    assert b'HTTP/1.1 200 OK\r\n' in raw
+    assert pov.encode('ascii') in raw
+    assert b'400 Bad Request' not in raw
+
+
+@pytest.mark.parametrize(
+    ('chunk_payload', 'half_close'),
+    (
+        (b'-1\r\nGET /pov HTTP/1.1\r\nHost: localhost\r\n\r\n', True),
+        (b'0x5\r\nhello\r\n0\r\n\r\n', True),
+        (b'5_0\r\n' + b'x' * 80 + b'\r\n0\r\n\r\n', True),
+        (b'+5\r\nhello\r\n0\r\n\r\n', True),
+        (b'5\r\nhello\r\n0\r\nNotAHeader\r\n\r\n', False),
+        (b'5\r\nhello\r\n0\r\nBad Name: val\r\n\r\n', False),
+        (b'5\r\nhello\r\n0\r\nX-Test: 1\n\r\n', True),
+        (b'5\r\nhello\r\n0\r\nX-Test: 1\r\n', True),
+    ),
+)
+def test_chunked_malformed_requests(
+    test_client: _t.Any,
+    chunk_payload: bytes,
+    half_close: bool,
+) -> None:
+    """Reject malformed chunk sizes and trailer lines with 400."""
+    host = test_client.get_connection().host
+    headers = (
+        f'POST /upload HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'\r\n'
+    ).encode('ascii')
+
+    raw = _send_raw_http(
+        test_client,
+        headers + chunk_payload,
+        half_close=half_close,
+    )
+    assert raw.startswith(b'HTTP/1.1 400 Bad Request\r\n')
+    assert pov.encode('ascii') not in raw
+
+
+def test_chunked_oversized_trailers(test_client: _t.Any) -> None:
+    """Reject chunked trailers exceeding max_request_body_size with 413."""
+    host = test_client.get_connection().host
+    oversized_trailer = b'X-Large: ' + (b'a' * 1005) + b'\r\n'
+    payload = (
+        f'POST /upload HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'Trailer: X-Large\r\n'
+        f'\r\n'
+        f'5\r\nhello\r\n'
+        f'0\r\n'
+    ).encode('ascii') + oversized_trailer + b'\r\n'
+
+    raw = _send_raw_http(test_client, payload)
+    assert raw.startswith(b'HTTP/1.1 413 Request Entity Too Large\r\n')
+
+
+def test_chunked_rfile_read_trailer_lines() -> None:
+    """Expose consumed trailer lines via ChunkedRFile.read_trailer_lines."""
+    stream = io.BytesIO(
+        b'5\r\nhello\r\n0\r\n'
+        b'X-Checksum: abc\r\n'
+        b'X-Note: ok\r\n'
+        b'\r\n'
+        b'GET /next HTTP/1.1\r\n',
+    )
+    crf = cheroot.server.ChunkedRFile(stream, maxlen=0)
+    with pytest.raises(
+        ValueError,
+        match=r'^Cannot read trailers until the request body has been read\.$',
+    ):
+        list(crf.read_trailer_lines())
+
+    assert crf.read() == b'hello'
+    assert list(crf.read_trailer_lines()) == [
+        b'X-Checksum: abc\r\n',
+        b'X-Note: ok\r\n',
+    ]
+    assert stream.readline() == b'GET /next HTTP/1.1\r\n'
