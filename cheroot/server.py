@@ -767,6 +767,7 @@ class HTTPRequest:
         status = str(status)
         headers = [
             ('Content-Type', 'text/plain'),
+            ('Content-Length', str(len(msg))),
         ]
 
         self.outheaders = headers
