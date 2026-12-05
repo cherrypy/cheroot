@@ -769,15 +769,15 @@ def test_broken_connection_during_http_communication_fallback(  # noqa: WPS118
     def _raise_connection_reset(*_args, **_kwargs):
         raise ConnectionResetError(666)
 
-    def _read_request_line(self):
+    def _parse_request(self):
         monkeypatch.setattr(self.conn.rfile, 'close', _raise_connection_reset)
         monkeypatch.setattr(self.conn.wfile, 'write', _raise_connection_reset)
         _raise_connection_reset()
 
     monkeypatch.setattr(
         test_client.server_instance.ConnectionClass.RequestHandlerClass,
-        'read_request_line',
-        _read_request_line,
+        'parse_request',
+        _parse_request,
     )
 
     test_client.get_connection().send(b'GET / HTTP/1.1')
@@ -958,18 +958,18 @@ def test_remains_alive_post_unhandled_exception(
 
     _orig_conn_class = test_client.server_instance.ConnectionClass
     _orig_req_handler_class = _orig_conn_class.RequestHandlerClass
-    _orig_read_request_line = _orig_req_handler_class.read_request_line
+    _orig_parse_request = _orig_req_handler_class.parse_request
 
-    def _read_request_line(self):
+    def _parse_request(self):
         with _suppress_exceptions(TimeoutError):
-            _orig_read_request_line(self)
+            _orig_parse_request(self)
 
         raise ScaryCrash(666)
 
     monkeypatch.setattr(
         _orig_req_handler_class,
-        'read_request_line',
-        _read_request_line,
+        'parse_request',
+        _parse_request,
     )
 
     server_connection_close_spy = mocker.spy(

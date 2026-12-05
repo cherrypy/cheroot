@@ -688,7 +688,11 @@ class HTTPRequest:
             }
             err_str = [v for k, v in err_map.items() if e.args[0] in k]
             err_str = str(e) if len(err_str) == 0 else err_str[0]
-            self.simple_response(e.error_status_hint or 400, err_str)
+            try:
+                self.simple_response(e.error_status_hint or 400, err_str)
+            except (OSError, errors.FatalSSLAlert):
+                # The peer is already gone; nothing we can do about that.
+                pass
 
     def respond(self):
         """Call the gateway and write its iterable output."""
