@@ -1393,7 +1393,7 @@ def test_Chunked_Encoding(test_client):
     actual_status = int(status_line[:3])
     assert actual_status == 200
     assert status_line[4:] == 'OK'
-    expected_resp_body = ("thanks for '%s'" % b'xx\r\nxxxxyyyyy').encode()
+    expected_resp_body = b"thanks for '%s'" % b'xx\r\nxxxxyyyyy'
     assert actual_resp_body == expected_resp_body
 
     # Try a chunked request that exceeds server.max_request_body_size.
@@ -1501,6 +1501,8 @@ def test_Content_Length_out(
             "ValueError('Response body exceeds the declared Content-Length.')",
             # Python 2.7-3.6 (macOS?):
             "ValueError('Response body exceeds the declared Content-Length.',)",
+            # h11 enforces this itself and raises its own exception type:
+            "LocalProtocolError('Too much data for declared Content-Length')",
         ),
     )
 
