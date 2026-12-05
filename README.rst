@@ -5,10 +5,6 @@
 .. image:: https://img.shields.io/pypi/v/cheroot.svg
    :target: https://pypi.org/project/cheroot
 
-.. image:: https://tidelift.com/badges/package/pypi/cheroot
-   :target: https://tidelift.com/subscription/pkg/pypi-cheroot?utm_source=pypi-cheroot&utm_medium=readme
-   :alt: Cheroot is available as part of the Tidelift Subscription
-
 .. image:: https://github.com/cherrypy/cheroot/actions/workflows/ci-cd.yml/badge.svg
    :target: https://github.com/cherrypy/cheroot/actions/workflows/ci-cd.yml
    :alt: GitHub Actions CI/CD Workflow
@@ -54,24 +50,6 @@ Status
 
 The test suite currently relies on pytest. It's being run via GitHub
 Actions CI/CD workflows.
-
-For Enterprise
-==============
-
-Professional support for Cheroot is available as part of the
-`Tidelift Subscription`_.  The CherryPy maintainers and the
-maintainers of thousands of other packages are working with
-Tidelift to deliver one enterprise subscription that covers all
-of the open source you use.
-
-Tidelift gives software development teams a single source for
-purchasing and maintaining their software, with professional
-grade assurances from the experts who know it best, while
-seamlessly integrating with existing tools.
-
-`Learn more <Tidelift Subscription_>`_.
-
-.. _Tidelift Subscription: https://tidelift.com/subscription/pkg/pypi-cheroot?utm_source=pypi-cheroot&utm_medium=referral&utm_campaign=readme
 
 Contribute Cheroot
 ==================
