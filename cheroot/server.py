@@ -636,11 +636,105 @@ class HTTPRequest:
             if isinstance(req_line, h11.Request):
                 self.started_request = True
                 self.uri = req_line.target
+                self.method = req_line.method
                 scheme, authority, path, qs, fragment = urllib.parse.urlsplit(
                     self.uri,
                 )  # noqa
+
+                uri_is_absolute_form = scheme or authority
+
+                if self.method == b'OPTIONS':
+                    path = (
+                        self.uri
+                        if (self.proxy_mode and uri_is_absolute_form)
+                        else path
+                    )
+                elif self.method == b'CONNECT':
+                    if not self.proxy_mode:
+                        self.simple_response(405, 'Method Not Allowed')
+                        return
+
+                    # `urlsplit()` parses "example.com:3128" as the path
+                    # part of the URI; prepend `//` to make it detect the
+                    # netloc correctly.
+                    uri_split = urllib.parse.urlsplit(
+                        b''.join((b'//', self.uri)),
+                    )
+                    _scheme, _authority, _path, _qs, _fragment = uri_split
+                    _port = EMPTY
+                    with contextlib.suppress(ValueError):
+                        _port = uri_split.port
+
+                    invalid_path = (
+                        _authority != self.uri
+                        or not _port
+                        or any((_scheme, _path, _qs, _fragment))
+                    )
+                    if invalid_path:
+                        self.simple_response(
+                            400,
+                            'Invalid path in Request-URI: request-'
+                            'target must match authority-form.',
+                        )
+                        return
+
+                    authority = path = _authority
+                    scheme = qs = fragment = EMPTY
+                else:
+                    disallowed_absolute = (
+                        self.strict_mode
+                        and not self.proxy_mode
+                        and uri_is_absolute_form
+                    )
+                    if disallowed_absolute:
+                        # https://tools.ietf.org/html/rfc7230#section-5.3.2
+                        self.simple_response(
+                            400,
+                            'Absolute URI not allowed if server is not '
+                            'a proxy.',
+                        )
+                        return
+
+                    invalid_path = (
+                        self.strict_mode
+                        and not self.uri.startswith(FORWARD_SLASH)
+                        and not uri_is_absolute_form
+                    )
+                    if invalid_path:
+                        # https://tools.ietf.org/html/rfc7230#section-5.3.1
+                        resp = (
+                            'Invalid path in Request-URI: request-target '
+                            'must contain origin-form which starts with '
+                            'absolute-path (URI starting with a slash '
+                            '"/").'
+                        )
+                        self.simple_response(400, resp)
+                        return
+
+                    if fragment:
+                        self.simple_response(
+                            400,
+                            'Illegal #fragment in Request-URI.',
+                        )
+                        return
+
+                    # Unquote the path+params (e.g. "/this%20path" ->
+                    # "/this path"), but preserve "%2F" as-is, since a URI
+                    # must be separated into its components before the
+                    # escaped characters within those components can be
+                    # safely decoded: "/this%2Fpath" stays "/this%2Fpath",
+                    # not "/this/path".
+                    try:
+                        atoms = [
+                            urllib.parse.unquote_to_bytes(x)
+                            for x in QUOTED_SLASH_REGEX.split(path)
+                        ]
+                    except ValueError as ex:
+                        self.simple_response(400, ex.args[0])
+                        return
+                    path = QUOTED_SLASH.join(atoms)
+
                 self.qs = qs
-                self.method = req_line.method
                 self.request_protocol = b'HTTP/%s' % req_line.http_version
                 if req_line.http_version > b'1.1':
                     self.simple_response(505, 'Cannot fulfill request')
@@ -664,11 +758,6 @@ class HTTPRequest:
                     )
                     bytes_out = self.h_conn.send(go_ahead)
                     self.conn.wfile.write(bytes_out)
-                if fragment:
-                    self.simple_response(
-                        400,
-                        'Illegal #fragment in Request-URI.',
-                    )
 
                 if not path.startswith(FORWARD_SLASH):
                     path = FORWARD_SLASH + path
@@ -686,7 +775,7 @@ class HTTPRequest:
                 'illegal request line': 'Malformed Request-Line.',
                 'illegal header line': 'Illegal header line.',
             }
-            err_str = [v for k, v in err_map.items() if e.args[0] in k]
+            err_str = [v for k, v in err_map.items() if k in e.args[0]]
             err_str = str(e) if len(err_str) == 0 else err_str[0]
             try:
                 self.simple_response(e.error_status_hint or 400, err_str)
