@@ -1673,7 +1673,10 @@ class HTTPServer:
         self.bind_addr = self.resolve_real_bind_addr(sock)
         return sock
 
-    def bind_unix_socket(self, bind_addr):  # noqa: C901  # FIXME
+    def bind_unix_socket(  # noqa: C901  # FIXME
+        self,
+        bind_addr,
+    ):  # pragma: no cover
         """Create (or recreate) a UNIX socket object."""
         if IS_WINDOWS:
             """
@@ -1776,9 +1779,9 @@ class HTTPServer:
             socket_.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT_LB, 1)
         elif hasattr(socket, 'SO_REUSEPORT'):
             socket_.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-        elif IS_WINDOWS:
+        elif IS_WINDOWS:  # pragma: no cover
             socket_.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        else:
+        else:  # pragma: no cover
             raise NotImplementedError(
                 'Current platform does not support port reuse',
             )
@@ -1820,7 +1823,7 @@ class HTTPServer:
         if reuse_port:
             cls._make_socket_reusable(socket_=sock, bind_addr=bind_addr)
 
-        if not (IS_WINDOWS or IS_EPHEMERAL_PORT):
+        if not (IS_WINDOWS or IS_EPHEMERAL_PORT):  # pragma: no cover
             """Enable SO_REUSEADDR for the current socket.
 
             Skip for Windows (has different semantics)
