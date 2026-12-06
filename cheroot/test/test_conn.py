@@ -1393,7 +1393,7 @@ def test_Chunked_Encoding(test_client):
     actual_status = int(status_line[:3])
     assert actual_status == 200
     assert status_line[4:] == 'OK'
-    expected_resp_body = b"thanks for '%s'" % b'xx\r\nxxxxyyyyy'
+    expected_resp_body = b"thanks for 'xx\r\nxxxxyyyyy'"
     assert actual_resp_body == expected_resp_body
 
     # Try a chunked request that exceeds server.max_request_body_size.
