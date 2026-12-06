@@ -329,7 +329,6 @@ repos:
     - h11 >= 0.10.0
     - jaraco.context
     - jaraco.functools
-    - jaraco.text
     - more_itertools
     - portend
     - pylint-pytest ~= 2.0.0a0
