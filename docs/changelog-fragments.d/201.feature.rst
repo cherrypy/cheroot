@@ -1,5 +1,4 @@
 Migrated HTTP/1.1 request and response parsing to the h11
-library, replacing cheroot's own hand-rolled implementation
-(:issue:`201`).
+library, replacing cheroot's own hand-rolled implementation.
 
 -- by :user:`ian-otto`, :user:`webknjaz`, and :user:`julianz-`
