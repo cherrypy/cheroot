@@ -2,10 +2,12 @@
 
 import errno
 import http.client
+import io
 import logging
 import socket
 import time
 import traceback as traceback_
+import typing as _t
 import urllib.request
 from collections import namedtuple
 from contextlib import suppress as _suppress_exceptions
@@ -13,8 +15,7 @@ from re import match as _matches_pattern
 
 import pytest
 
-from jaraco.text import trim, unwrap
-
+import cheroot.errors
 import cheroot.server
 from cheroot._compat import IS_CI, IS_MACOS, IS_PYPY, IS_WINDOWS
 from cheroot.test import helper, webtest
@@ -1366,15 +1367,6 @@ def test_No_Message_Body(test_client):
     http_connection.close()
 
 
-@pytest.mark.xfail(
-    reason=unwrap(
-        trim("""
-        Headers from earlier request leak into the request
-        line for a subsequent request, resulting in 400
-        instead of 413. See cherrypy/cheroot#69 for details.
-        """),
-    ),
-)
 def test_Chunked_Encoding(test_client):
     """Test HTTP uploads with chunked transfer-encoding."""
     # Initialize a persistent HTTP connection
@@ -1401,7 +1393,7 @@ def test_Chunked_Encoding(test_client):
     actual_status = int(status_line[:3])
     assert actual_status == 200
     assert status_line[4:] == 'OK'
-    expected_resp_body = ("thanks for '%s'" % b'xx\r\nxxxxyyyyy').encode()
+    expected_resp_body = b"thanks for 'xx\r\nxxxxyyyyy'"
     assert actual_resp_body == expected_resp_body
 
     # Try a chunked request that exceeds server.max_request_body_size.
@@ -1648,3 +1640,274 @@ def test_invalid_selected_connection(test_client, monkeypatch):
     time.sleep(test_client.server_instance.expiration_interval * 2)
     assert faux_select.os_error_triggered
     assert faux_get_map.conn_closed
+
+
+def _send_raw_http(
+    test_client: _t.Any,
+    payload: bytes,
+    *,
+    half_close: bool = False,
+) -> bytes:
+    """Send raw bytes over TCP and read until the server closes."""
+    conn = test_client.get_connection()
+    addr = (conn.host, conn.port)
+    conn.close()
+    chunks: list[bytes] = []
+    with socket.create_connection(addr, timeout=2.0) as sock:
+        sock.sendall(payload)
+        if half_close:
+            sock.shutdown(socket.SHUT_WR)
+        while True:
+            data = sock.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+    return b''.join(chunks)
+
+
+def test_chunked_trailers_multi_keepalive(test_client: _t.Any) -> None:
+    """Consume chunked trailers so subsequent keep-alive requests stay framed."""
+    host = test_client.get_connection().host
+    req1 = (
+        f'POST /upload HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'Trailer: X-Checksum, X-Signature\r\n'
+        f'\r\n'
+        f'5\r\nhello\r\n'
+        f'6\r\n world\r\n'
+        f'0\r\n'
+        f'X-Checksum: abc123\r\n'
+        f'X-Signature: deadbeef\r\n'
+        f'\r\n'
+    ).encode('ascii')
+    req2 = (
+        f'GET /pov HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n'
+    ).encode('ascii')
+
+    raw = _send_raw_http(test_client, req1 + req2)
+    assert raw.count(b'HTTP/1.1 200 OK\r\n') == 2
+    assert b"thanks for 'hello world'" in raw
+    assert pov.encode('ascii') in raw
+    assert b'400 Bad Request' not in raw
+
+
+def test_chunked_unread_trailers_keepalive(
+    test_client: _t.Any,
+) -> None:
+    """Drain unread chunked bodies and trailers before the next request."""
+    host = test_client.get_connection().host
+    req1 = (
+        f'POST /err_before_read HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'Trailer: X-Checksum\r\n'
+        f'\r\n'
+        f'5\r\nhello\r\n'
+        f'0\r\n'
+        f'X-Checksum: abc123\r\n'
+        f'\r\n'
+    ).encode('ascii')
+    req2 = (
+        f'GET /pov HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n'
+    ).encode('ascii')
+
+    raw = _send_raw_http(test_client, req1 + req2)
+    assert b'HTTP/1.1 500 Internal Server Error\r\n' in raw
+    assert b'HTTP/1.1 200 OK\r\n' in raw
+    assert pov.encode('ascii') in raw
+    assert b'400 Bad Request' not in raw
+
+
+@pytest.mark.parametrize(
+    ('chunk_payload', 'half_close'),
+    (
+        (b'', True),
+        (b'5\nhello\r\n0\r\n\r\n', True),
+        (b'5\r\nhelloXX0\r\n\r\n', True),
+        (b'-1\r\nGET /pov HTTP/1.1\r\nHost: localhost\r\n\r\n', True),
+        (b'0x5\r\nhello\r\n0\r\n\r\n', True),
+        (
+            b''.join((b'5_0\r\n', b'x' * 80, b'\r\n0\r\n\r\n')),
+            True,
+        ),
+        (b'+5\r\nhello\r\n0\r\n\r\n', True),
+        (b'5\r\nhello\r\n0\r\n Folded: bad\r\n\r\n', False),
+        (b'5\r\nhello\r\n0\r\nNotAHeader\r\n\r\n', False),
+        (b'5\r\nhello\r\n0\r\nBad Name: val\r\n\r\n', False),
+        (b'5\r\nhello\r\n0\r\nX-Test: 1\n\r\n', True),
+        (b'5\r\nhello\r\n0\r\nX-Test: 1\r\n', True),
+    ),
+)
+def test_chunked_malformed_requests(
+    test_client: _t.Any,
+    chunk_payload: bytes,
+    *,
+    half_close: bool,
+) -> None:
+    """Reject malformed chunk sizes and trailer lines with 400."""
+    host = test_client.get_connection().host
+    headers = (
+        f'POST /upload HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'\r\n'
+    ).encode('ascii')
+
+    raw = _send_raw_http(
+        test_client,
+        headers + chunk_payload,
+        half_close=half_close,
+    )
+    assert raw.startswith(b'HTTP/1.1 400 Bad Request\r\n')
+    assert pov.encode('ascii') not in raw
+
+
+def test_chunked_oversized_trailers(test_client: _t.Any) -> None:
+    """Reject chunked trailers exceeding max_request_body_size with 413."""
+    host = test_client.get_connection().host
+    oversized_trailer = b''.join((b'X-Large: ', b'a' * 1005, b'\r\n'))
+    head = (
+        f'POST /upload HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'Trailer: X-Large\r\n'
+        f'\r\n'
+        f'5\r\nhello\r\n'
+        f'0\r\n'
+    ).encode('ascii')
+    payload = b''.join((head, oversized_trailer, b'\r\n'))
+
+    raw = _send_raw_http(test_client, payload)
+    assert raw.startswith(b'HTTP/1.1 413 Request Entity Too Large\r\n')
+
+
+def test_chunked_rfile_read_trailer_lines() -> None:
+    """Expose consumed trailer lines via ChunkedRFile.read_trailer_lines."""
+    stream = io.BytesIO(
+        b'5\r\nhello\r\n0\r\n'
+        b'X-Checksum: abc\r\n'
+        b'X-Note: ok\r\n'
+        b'\r\n'
+        b'GET /next HTTP/1.1\r\n',
+    )
+    crf = cheroot.server.ChunkedRFile(stream, maxlen=0)
+    with pytest.raises(
+        ValueError,
+        match=r'^Cannot read trailers until the request body has been read\.$',
+    ):
+        list(crf.read_trailer_lines())
+
+    assert crf.read() == b'hello'
+    assert list(crf.read_trailer_lines()) == [
+        b'X-Checksum: abc\r\n',
+        b'X-Note: ok\r\n',
+    ]
+    assert stream.readline() == b'GET /next HTTP/1.1\r\n'
+
+
+def test_chunked_rfile_edges() -> None:
+    """Cover folded trailers, chunk size cap, and direct trailer reads."""
+    folded = io.BytesIO(
+        b'5 ;ext=1\r\nhello\r\n0\r\nX-Note: a\r\n b\r\n\r\n',
+    )
+    crf = cheroot.server.ChunkedRFile(folded, maxlen=0)
+    assert crf.read() == b'hello'
+    assert list(crf.read_trailer_lines()) == [b'X-Note: a\r\n', b' b\r\n']
+
+    oversized = io.BytesIO(b''.join((b'10\r\n', b'x' * 16, b'\r\n0\r\n\r\n')))
+    capped = cheroot.server.ChunkedRFile(oversized, maxlen=10)
+    with pytest.raises(cheroot.errors.MaxSizeExceeded):
+        capped.read()
+
+    raw_trailers = io.BytesIO(b'X-Late: 1\r\n\r\n')
+    closed_rfile = cheroot.server.ChunkedRFile(raw_trailers, maxlen=0)
+    closed_rfile.closed = True
+    assert list(closed_rfile.read_trailer_lines()) == [b'X-Late: 1\r\n']
+
+
+@pytest.mark.parametrize(
+    ('chunk_payload', 'expected_prefix'),
+    (
+        (
+            b'5\r\nhello\r\n0\r\nInvalidHeader\r\n\r\n',
+            b'HTTP/1.1 400 Bad Request\r\n',
+        ),
+        (
+            b''.join((b'400\r\n', b'x' * 1024, b'\r\n0\r\n\r\n')),
+            b'HTTP/1.1 413 Request Entity Too Large\r\n',
+        ),
+    ),
+)
+def test_chunked_unread_body_errors(
+    test_client: _t.Any,
+    chunk_payload: bytes,
+    expected_prefix: bytes,
+) -> None:
+    """Map unread chunked drain errors to 400/413 before headers flush."""
+    host = test_client.get_connection().host
+    headers = (
+        f'POST /err_before_read HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'\r\n'
+    ).encode('ascii')
+
+    raw = _send_raw_http(test_client, headers + chunk_payload)
+    assert raw.startswith(expected_prefix)
+
+
+@pytest.mark.parametrize(
+    ('body', 'maxlen', 'expected_exc'),
+    (
+        (
+            b''.join((b'10\r\n', b'x' * 16, b'\r\n0\r\n\r\n')),
+            10,
+            cheroot.errors.MaxSizeExceeded,
+        ),
+        (
+            b'5\r\nhelloXX0\r\n\r\n',
+            0,
+            ValueError,
+        ),
+    ),
+)
+def test_chunked_errors_after_headers_sent(
+    body: bytes,
+    maxlen: int,
+    expected_exc: _t.Any,
+) -> None:
+    """Close and re-raise chunked read errors if headers were already sent."""
+
+    class _StreamingGateway:  # noqa: WPS431
+        """Minimal gateway that reads after response headers are sent."""
+
+        def __init__(self, req: cheroot.server.HTTPRequest) -> None:
+            """Store request reference."""
+            self.req = req
+
+        def respond(self) -> None:
+            """Mark headers sent and trigger chunked body read."""
+            self.req.sent_headers = True
+            self.req.rfile.read()
+
+    server = namedtuple(
+        'Server',
+        ('max_request_body_size', 'gateway', 'ssl_adapter'),
+    )(
+        maxlen,
+        _StreamingGateway,
+        None,
+    )
+    conn = namedtuple('Conn', ('rfile', 'wfile'))(
+        io.BytesIO(body),
+        io.BytesIO(),
+    )
+    req = cheroot.server.HTTPRequest(server, conn)
+    req.chunked_read = True
+    req.inheaders = {}
+    req.close_connection = False
+
+    with pytest.raises(expected_exc):
+        req.respond()
+    assert req.close_connection is True

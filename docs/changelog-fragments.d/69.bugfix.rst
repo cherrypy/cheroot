@@ -1,0 +1,4 @@
+Fixed :py:class:`~cheroot.server.ChunkedRFile` and
+:py:class:`~cheroot.server.HTTPRequest` to consume and validate chunked
+trailer sections, reject malformed chunk sizes and trailer fields, and
+drain unread chunked request bodies on persistent connections.
