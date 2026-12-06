@@ -15,6 +15,7 @@ from re import match as _matches_pattern
 
 import pytest
 
+import cheroot.errors
 import cheroot.server
 from cheroot._compat import IS_CI, IS_MACOS, IS_PYPY, IS_WINDOWS
 from cheroot.test import helper, webtest
@@ -1721,6 +1722,9 @@ def test_chunked_unread_trailers_keepalive(
 @pytest.mark.parametrize(
     ('chunk_payload', 'half_close'),
     (
+        (b'', True),
+        (b'5\nhello\r\n0\r\n\r\n', True),
+        (b'5\r\nhelloXX0\r\n\r\n', True),
         (b'-1\r\nGET /pov HTTP/1.1\r\nHost: localhost\r\n\r\n', True),
         (b'0x5\r\nhello\r\n0\r\n\r\n', True),
         (
@@ -1728,6 +1732,7 @@ def test_chunked_unread_trailers_keepalive(
             True,
         ),
         (b'+5\r\nhello\r\n0\r\n\r\n', True),
+        (b'5\r\nhello\r\n0\r\n Folded: bad\r\n\r\n', False),
         (b'5\r\nhello\r\n0\r\nNotAHeader\r\n\r\n', False),
         (b'5\r\nhello\r\n0\r\nBad Name: val\r\n\r\n', False),
         (b'5\r\nhello\r\n0\r\nX-Test: 1\n\r\n', True),
@@ -1799,3 +1804,110 @@ def test_chunked_rfile_read_trailer_lines() -> None:
         b'X-Note: ok\r\n',
     ]
     assert stream.readline() == b'GET /next HTTP/1.1\r\n'
+
+
+def test_chunked_rfile_edges() -> None:
+    """Cover folded trailers, chunk size cap, and direct trailer reads."""
+    folded = io.BytesIO(
+        b'5 ;ext=1\r\nhello\r\n0\r\nX-Note: a\r\n b\r\n\r\n',
+    )
+    crf = cheroot.server.ChunkedRFile(folded, maxlen=0)
+    assert crf.read() == b'hello'
+    assert list(crf.read_trailer_lines()) == [b'X-Note: a\r\n', b' b\r\n']
+
+    oversized = io.BytesIO(b''.join((b'10\r\n', b'x' * 16, b'\r\n0\r\n\r\n')))
+    capped = cheroot.server.ChunkedRFile(oversized, maxlen=10)
+    with pytest.raises(cheroot.errors.MaxSizeExceeded):
+        capped.read()
+
+    raw_trailers = io.BytesIO(b'X-Late: 1\r\n\r\n')
+    closed_rfile = cheroot.server.ChunkedRFile(raw_trailers, maxlen=0)
+    closed_rfile.closed = True
+    assert list(closed_rfile.read_trailer_lines()) == [b'X-Late: 1\r\n']
+
+
+@pytest.mark.parametrize(
+    ('chunk_payload', 'expected_prefix'),
+    (
+        (
+            b'5\r\nhello\r\n0\r\nInvalidHeader\r\n\r\n',
+            b'HTTP/1.1 400 Bad Request\r\n',
+        ),
+        (
+            b''.join((b'400\r\n', b'x' * 1024, b'\r\n0\r\n\r\n')),
+            b'HTTP/1.1 413 Request Entity Too Large\r\n',
+        ),
+    ),
+)
+def test_chunked_unread_body_errors(
+    test_client: _t.Any,
+    chunk_payload: bytes,
+    expected_prefix: bytes,
+) -> None:
+    """Map unread chunked drain errors to 400/413 before headers flush."""
+    host = test_client.get_connection().host
+    headers = (
+        f'POST /err_before_read HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Transfer-Encoding: chunked\r\n'
+        f'\r\n'
+    ).encode('ascii')
+
+    raw = _send_raw_http(test_client, headers + chunk_payload)
+    assert raw.startswith(expected_prefix)
+
+
+@pytest.mark.parametrize(
+    ('body', 'maxlen', 'expected_exc'),
+    (
+        (
+            b''.join((b'10\r\n', b'x' * 16, b'\r\n0\r\n\r\n')),
+            10,
+            cheroot.errors.MaxSizeExceeded,
+        ),
+        (
+            b'5\r\nhelloXX0\r\n\r\n',
+            0,
+            ValueError,
+        ),
+    ),
+)
+def test_chunked_errors_after_headers_sent(
+    body: bytes,
+    maxlen: int,
+    expected_exc: _t.Any,
+) -> None:
+    """Close and re-raise chunked read errors if headers were already sent."""
+
+    class _StreamingGateway:  # noqa: WPS431
+        """Minimal gateway that reads after response headers are sent."""
+
+        def __init__(self, req: cheroot.server.HTTPRequest) -> None:
+            """Store request reference."""
+            self.req = req
+
+        def respond(self) -> None:
+            """Mark headers sent and trigger chunked body read."""
+            self.req.sent_headers = True
+            self.req.rfile.read()
+
+    server = namedtuple(
+        'Server',
+        ('max_request_body_size', 'gateway', 'ssl_adapter'),
+    )(
+        maxlen,
+        _StreamingGateway,
+        None,
+    )
+    conn = namedtuple('Conn', ('rfile', 'wfile'))(
+        io.BytesIO(body),
+        io.BytesIO(),
+    )
+    req = cheroot.server.HTTPRequest(server, conn)
+    req.chunked_read = True
+    req.inheaders = {}
+    req.close_connection = False
+
+    with pytest.raises(expected_exc):
+        req.respond()
+    assert req.close_connection is True

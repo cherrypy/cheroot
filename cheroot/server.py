@@ -535,8 +535,8 @@ class ChunkedRFile:
         chunk_size = int(chunk_size_part, 16)
 
         if chunk_size == 0:
-            self.closed = True
             self._consume_trailers()
+            self.closed = True
             return
 
         # if chunk_ext: chunk_extension = chunk_ext[0]
@@ -777,6 +777,7 @@ class HTTPRequest:
         self.status = ''
         self.outheaders = []
         self.sent_headers = False
+        self._drain_failed = False
         self.close_connection = self.__class__.close_connection
         self.chunked_read = False
         self.chunked_write = self.__class__.chunked_write
@@ -1167,7 +1168,8 @@ class HTTPRequest:
             self.server.gateway(self).respond()
             self.ready and self.ensure_headers_sent()
         except errors.MaxSizeExceeded:
-            if not self.sent_headers:
+            if not self.sent_headers or self._drain_failed:
+                self.sent_headers = False
                 self.simple_response(
                     '413 Request Entity Too Large',
                     'The entity sent with the request exceeds the '
@@ -1178,7 +1180,8 @@ class HTTPRequest:
             raise
         except _MalformedChunkedData as ex:
             self.close_connection = True
-            if not self.sent_headers:
+            if not self.sent_headers or self._drain_failed:
+                self.sent_headers = False
                 self.simple_response('400 Bad Request', ex.args[0])
                 return
             raise
@@ -1320,7 +1323,8 @@ class HTTPRequest:
             try:
                 self._drain_unread_request_body()
             except (errors.MaxSizeExceeded, _MalformedChunkedData):
-                self.sent_headers = False
+                self.close_connection = True
+                self._drain_failed = True
                 raise
 
         if b'date' not in hkeys:
