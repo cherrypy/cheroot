@@ -1,0 +1,5 @@
+Dropped support for the non-standard HTTP/1.0 "keep-alive"
+extension; h11 does not implement it. Standard HTTP/1.1
+persistent connections are unaffected.
+
+-- by :user:`webknjaz` and :user:`julianz-`

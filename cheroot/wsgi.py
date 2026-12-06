@@ -214,20 +214,43 @@ class Gateway(server.Gateway):
         if not self.started_response:
             raise RuntimeError('WSGI write called before start_response.')
 
+        if self.req.method == b'HEAD':
+            # A HEAD response must never have a body, even if the
+            # application yields one; h11 itself enforces this and
+            # rejects any Data event sent after a HEAD response.
+            self.req.ensure_headers_sent()
+            return
+
         chunklen = len(chunk)
         rbo = self.remaining_bytes_out
         if rbo is not None and chunklen > rbo:
             if not self.req.sent_headers:
-                # Whew. We can send a 500 to the client.
+                # The application declared a Content-Length, then
+                # tried to send more body bytes than that. We haven't
+                # written any part of its (now invalid) response yet,
+                # so we can still replace it with a clean 500 instead
+                # of sending a body that doesn't match its own
+                # Content-Length.
                 self.req.simple_response(
                     '500 Internal Server Error',
                     'The requested resource returned more bytes than the '
                     'declared Content-Length.',
                 )
-            else:
-                # Dang. We have probably already sent data. Truncate the chunk
-                # to fit (so the client doesn't hang) and raise an error later.
-                chunk = chunk[:rbo]
+                # The 500 above is the complete, final response for
+                # this request. Raising here skips the
+                # ensure_headers_sent()/write() calls below, so the
+                # application's oversized chunk and its headers never
+                # reach the client's socket. Mark the response as sent
+                # so the generic error handler further up doesn't try
+                # to write a second one, and close the connection.
+                self.req.sent_headers = True
+                self.req.close_connection = True
+                raise ValueError(
+                    'Response body exceeds the declared Content-Length.',
+                )
+            # Dang. We have probably already sent data. Truncate the chunk
+            # to fit (so the client doesn't hang) and raise an error later.
+            chunk = chunk[:rbo]
 
         self.req.ensure_headers_sent()
 
