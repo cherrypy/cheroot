@@ -3,6 +3,7 @@
 .. spelling::
 
    reproducibility
+   Tidelift
 
 **********
 Change log
