@@ -1,0 +1,4 @@
+Removed all remaining Tidelift references from the README, issue
+template, and funding configuration.
+
+-- by :user:`julianz-`
