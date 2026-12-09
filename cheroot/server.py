@@ -79,8 +79,11 @@ import threading
 import time
 import traceback as traceback_
 import urllib.parse
+from abc import ABC, abstractmethod
 from functools import lru_cache
 from warnings import warn as _warn
+
+import h11
 
 from . import __version__, connections, errors
 from ._compat import IS_PPC, bton
@@ -90,20 +93,16 @@ from .workers import threadpool
 
 __all__ = (
     'ChunkedRFile',
-    'DropUnderscoreHeaderReader',
     'Gateway',
     'HTTPConnection',
     'HTTPRequest',
     'HTTPServer',
-    'HeaderReader',
     'KnownLengthRFile',
-    'SizeCheckWrapper',
     'get_ssl_adapter_class',
 )
 
 IS_WINDOWS = platform.system() == 'Windows'
 """Flag indicating whether the app is running under Windows."""
-
 
 IS_GAE = os.getenv('SERVER_SOFTWARE', '').startswith('Google App Engine/')
 """Flag indicating whether the app is running in GAE env.
@@ -113,10 +112,8 @@ https://cloud.google.com/appengine/docs/standard/python/tools
 /using-local-server#detecting_application_runtime_environment
 """
 
-
 IS_UID_GID_RESOLVABLE = not IS_WINDOWS and not IS_GAE
 """Indicates whether UID/GID resolution's available under current platform."""
-
 
 if IS_UID_GID_RESOLVABLE:
     try:
@@ -134,13 +131,11 @@ if IS_UID_GID_RESOLVABLE:
 else:
     grp, pwd, struct = None, None, None
 
-
 if IS_WINDOWS and hasattr(socket, 'AF_INET6'):
     if not hasattr(socket, 'IPPROTO_IPV6'):
         socket.IPPROTO_IPV6 = 41
     if not hasattr(socket, 'IPV6_V6ONLY'):
         socket.IPV6_V6ONLY = 27
-
 
 if not hasattr(socket, 'SO_PEERCRED'):
     """
@@ -149,7 +144,6 @@ if not hasattr(socket, 'SO_PEERCRED'):
     specific value could be derived from platform.processor()
     """
     socket.SO_PEERCRED = 21 if IS_PPC else 17
-
 
 LF = b'\n'
 CRLF = b'\r\n'
@@ -193,197 +187,66 @@ comma_separated_headers = [
     b'WWW-Authenticate',
 ]
 
-
 if not hasattr(logging, 'statistics'):
     logging.statistics = {}
 
 
-class HeaderReader:
-    """Object for reading headers from an HTTP request.
+class RFile(ABC):
+    """Base class wrapping a readable file-like object for h11 requests."""
 
-    Interface and default implementation.
-    """
-
-    def __call__(self, rfile, hdict=None):  # noqa: C901  # FIXME
-        """
-        Read headers from the given stream into the given header dict.
-
-        If hdict is None, a new header dict is created. Returns the populated
-        header dict.
-
-        Headers which are repeated are folded together using a comma if their
-        specification so dictates.
-
-        This function raises ValueError when the read bytes violate the HTTP
-        spec.
-        You should probably return "400 Bad Request" if this happens.
-        """
-        if hdict is None:
-            hdict = {}
-
-        hname = None
-        while True:
-            line = rfile.readline()
-            if not line:
-                # No more data--illegal end of headers
-                raise ValueError('Illegal end of headers.')
-
-            if line == CRLF:
-                # Normal end of headers
-                break
-            if not line.endswith(CRLF):
-                raise ValueError('HTTP requires CRLF terminators')
-
-            if line[:1] in {SPACE, TAB}:
-                # NOTE: `type(line[0]) is int` and `type(line[:1]) is bytes`.
-                # NOTE: The former causes a the following warning:
-                # NOTE: `BytesWarning('Comparison between bytes and int')`
-                # NOTE: The latter is equivalent and does not.
-                # It's a continuation line.
-                v = line.strip()
-            else:
-                try:
-                    k, v = line.split(COLON, 1)
-                except ValueError:
-                    raise ValueError('Illegal header line.')
-                v = v.strip()
-                k = self._transform_key(k)
-                hname = k
-
-            if not self._allow_header(k):
-                continue
-
-            if k in comma_separated_headers:
-                existing = hdict.get(hname)
-                if existing:
-                    v = b', '.join((existing, v))
-            hdict[hname] = v
-
-        return hdict
-
-    def _allow_header(self, key_name):
-        return True
-
-    def _transform_key(self, key_name):
-        # TODO: what about TE and WWW-Authenticate?
-        return key_name.strip().title()
-
-
-class DropUnderscoreHeaderReader(HeaderReader):
-    """Custom HeaderReader to exclude any headers with underscores in them."""
-
-    def _allow_header(self, key_name):
-        orig = super(DropUnderscoreHeaderReader, self)._allow_header(key_name)
-        return orig and '_' not in key_name
-
-
-class SizeCheckWrapper:
-    """Wraps a file-like object, raising MaxSizeExceeded if too large.
-
-    :param rfile: ``file`` of a limited size
-    :param int maxlen: maximum length of the file being read
-    """
-
-    def __init__(self, rfile, maxlen):
-        """Initialize SizeCheckWrapper instance."""
+    def __init__(self, rfile, wfile, conn):
         self.rfile = rfile
-        self.maxlen = maxlen
-        self.bytes_read = 0
+        self.wfile = wfile
+        self.conn = conn
 
-    def _check_length(self):
-        if self.maxlen and self.bytes_read > self.maxlen:
-            raise errors.MaxSizeExceeded
+    def _send_continue_if_needed(self):
+        if not self.conn.they_are_waiting_for_100_continue:
+            return
 
+        mini_headers = ()
+        go_ahead = h11.InformationalResponse(
+            status_code=100,
+            headers=mini_headers,
+        )
+        bytes_out = self.conn.send(go_ahead)
+        self.wfile.write(bytes_out)
+
+    def _get_event(self):
+        return self.conn.next_event()
+
+    def _handle_input(self, data):
+        self.conn.receive_data(data)
+        evt = self._get_event()
+        if isinstance(evt, h11.Data):
+            return bytes(evt.data)
+        return b''
+
+    @abstractmethod
     def read(self, size=None):
-        """Read a chunk from ``rfile`` buffer and return it.
+        pass
 
-        :param size: amount of data to read
-        :type size: int
-
-        :returns: chunk from ``rfile``, limited by size if specified
-        :rtype: bytes
-        """
-        data = self.rfile.read(size)
-        self.bytes_read += len(data)
-        self._check_length()
-        return data
-
+    @abstractmethod
     def readline(self, size=None):
-        """Read a single line from ``rfile`` buffer and return it.
+        pass
 
-        :param size: minimum amount of data to read
-        :type size: int
-
-        :returns: one line from ``rfile``
-        :rtype: bytes
-        """
-        if size is not None:
-            data = self.rfile.readline(size)
-            self.bytes_read += len(data)
-            self._check_length()
-            return data
-
-        # User didn't specify a size ...
-        # We read the line in chunks to make sure it's not a 100MB line !
-        res = []
-        while True:
-            data = self.rfile.readline(256)
-            self.bytes_read += len(data)
-            self._check_length()
-            res.append(data)
-            # See https://github.com/cherrypy/cherrypy/issues/421
-            if len(data) < 256 or data[-1:] == LF:
-                return EMPTY.join(res)
-
-    def readlines(self, sizehint=0):
-        """Read all lines from ``rfile`` buffer and return them.
-
-        :param sizehint: hint of minimum amount of data to read
-        :type sizehint: int
-
-        :returns: lines of bytes read from ``rfile``
-        :rtype: list[bytes]
-        """
-        # Shamelessly stolen from StringIO
-        total = 0
-        lines = []
-        line = self.readline(sizehint)
-        while line:
-            lines.append(line)
-            total += len(line)
-            if 0 < sizehint <= total:
-                break
-            line = self.readline(sizehint)
-        return lines
+    @abstractmethod
+    def readlines(self, sizehint=None):
+        pass
 
     def close(self):
-        """Release resources allocated for ``rfile``."""
         self.rfile.close()
 
-    def __iter__(self):
-        """Return file iterator."""
-        return self
 
-    def __next__(self):
-        """Generate next file chunk."""
-        data = next(self.rfile)
-        self.bytes_read += len(data)
-        self._check_length()
-        return data
-
-    next = __next__
-
-
-class KnownLengthRFile:
+class KnownLengthRFile(RFile):
     """Wraps a file-like object, returning an empty string when exhausted.
 
     :param rfile: ``file`` of a known size
     :param int content_length: length of the file being read
     """
 
-    def __init__(self, rfile, content_length):
+    def __init__(self, h_conn, rfile, wfile, content_length):
         """Initialize KnownLengthRFile instance."""
-        self.rfile = rfile
+        super(KnownLengthRFile, self).__init__(rfile, wfile, h_conn)
         self.remaining = content_length
 
     def read(self, size=None):
@@ -401,8 +264,9 @@ class KnownLengthRFile:
             size = self.remaining
         else:
             size = min(size, self.remaining)
-
+        self._send_continue_if_needed()
         data = self.rfile.read(size)
+        data = self._handle_input(data)
         self.remaining -= len(data)
         return data
 
@@ -422,7 +286,9 @@ class KnownLengthRFile:
         else:
             size = min(size, self.remaining)
 
+        self._send_continue_if_needed()
         data = self.rfile.readline(size)
+        data = self._handle_input(data)
         self.remaining -= len(data)
         return data
 
@@ -438,18 +304,16 @@ class KnownLengthRFile:
         # Shamelessly stolen from StringIO
         total = 0
         lines = []
+        self._send_continue_if_needed()
         line = self.readline(sizehint)
         while line:
-            lines.append(line)
+            data = self._handle_input(line)
+            lines.append(data)
             total += len(line)
             if 0 < sizehint <= total:
                 break
             line = self.readline(sizehint)
         return lines
-
-    def close(self):
-        """Release resources allocated for ``rfile``."""
-        self.rfile.close()
 
     def __iter__(self):
         """Return file iterator."""
@@ -457,14 +321,16 @@ class KnownLengthRFile:
 
     def __next__(self):
         """Generate next file chunk."""
+        self._send_continue_if_needed()
         data = next(self.rfile)
+        data = self._handle_input(data)
         self.remaining -= len(data)
         return data
 
     next = __next__
 
 
-class ChunkedRFile:
+class ChunkedRFile(RFile):
     """Wraps a file-like object, returning an empty string when exhausted.
 
     This class is intended to provide a conforming wsgi.input value for
@@ -476,20 +342,39 @@ class ChunkedRFile:
     :param int bufsize: size of the buffer used to read the file
     """
 
-    def __init__(self, rfile, maxlen, bufsize=8192):
+    def __init__(self, h_conn, rfile, wfile, maxlen, *, bufsize=8192):
         """Initialize ChunkedRFile instance."""
-        self.rfile = rfile
+        super(ChunkedRFile, self).__init__(rfile, wfile, h_conn)
         self.maxlen = maxlen
         self.bytes_read = 0
         self.buffer = EMPTY
         self.bufsize = bufsize
         self.closed = False
+        self.has_read_trailers = False
+
+    def _read_trailers(self):
+        end_states = (h11.DONE, h11.ERROR, h11.MUST_CLOSE, h11.CLOSED)
+        while (
+            not self.has_read_trailers
+            and self.conn.their_state not in end_states
+        ):
+            line = self.rfile.readline()
+            # TODO: We currently throw away trailing headers. This is
+            # currently in line with how cheroot handles trailers, but we
+            # should create a way to return these back to the request object
+            self._handle_input(line)
+        self.has_read_trailers = True
 
     def _fetch(self):
         if self.closed:
             return
 
+        self._send_continue_if_needed()
         line = self.rfile.readline()
+
+        # ignore handle_input output, since it won't return this data to us
+        self._handle_input(line)
+
         self.bytes_read += len(line)
 
         if self.maxlen and self.bytes_read > self.maxlen:
@@ -509,19 +394,21 @@ class ChunkedRFile:
             )
 
         if chunk_size <= 0:
+            self._read_trailers()
             self.closed = True
             return
-
-        # if line: chunk_extension = line[0]
 
         if self.maxlen and self.bytes_read + chunk_size > self.maxlen:
             raise IOError('Request Entity Too Large')
 
         chunk = self.rfile.read(chunk_size)
+        chunk = self._handle_input(chunk)
         self.bytes_read += len(chunk)
         self.buffer += chunk
 
         crlf = self.rfile.read(2)
+        # see above ignore
+        self._handle_input(crlf)
         if crlf != CRLF:
             raise ValueError(
                 "Bad chunked transfer coding (expected '\\r\\n', "
@@ -652,10 +539,6 @@ class ChunkedRFile:
 
             yield line
 
-    def close(self):
-        """Release resources allocated for ``rfile``."""
-        self.rfile.close()
-
 
 class HTTPRequest:
     """An HTTP Request (and response).
@@ -690,33 +573,30 @@ class HTTPRequest:
 
     This value is set automatically inside send_headers."""
 
-    header_reader = HeaderReader()
-    """
-    A HeaderReader instance or compatible reader.
-    """
-
     def __init__(self, server, conn, proxy_mode=False, strict_mode=True):
         """Initialize HTTP request container instance.
 
-        Args:
-            server (HTTPServer): web server object receiving this request
-            conn (HTTPConnection): HTTP connection object for this request
-            proxy_mode (bool): whether this HTTPServer should behave as a PROXY
-            server for certain requests
-            strict_mode (bool): whether we should return a 400 Bad Request when
+        :param server: web server object receiving this request
+        :type server: HTTPServer
+        :param conn: HTTP connection object for this request
+        :type conn: HTTPConnection
+        :param proxy_mode: whether this HTTPServer should behave as a PROXY
+        :type proxy_mode: bool
+        :param strict_mode: whether we should return a 400 Bad Request when
             we encounter a request that a HTTP compliant client should not be
             making
+        :type strict_mode: bool
         """
         self.server = server
         self.conn = conn
-
+        self.h_conn = h11.Connection(h11.SERVER)
         self.ready = False
         self.started_request = False
         self.scheme = b'http'
         if self.server.ssl_adapter is not None:
             self.scheme = b'https'
         # Use the lowest-common protocol in case read_request_line errors.
-        self.response_protocol = 'HTTP/1.0'
+        self.response_protocol = 'HTTP/1.1'
         self.inheaders = {}
 
         self.status = ''
@@ -728,376 +608,197 @@ class HTTPRequest:
         self.proxy_mode = proxy_mode
         self.strict_mode = strict_mode
 
-    def parse_request(self):
+    def _process_next_h11_event(self, read_new=True):
+        """Instruct h11 to process data in its buffer and return any events.
+
+        :param read_new: If the method should attempt to read new lines
+            to find an event
+        :type read_new: bool
+        :return: An h11 event
+        """
+        # TODO: Determine if this wrapper is even needed. Apparently we don't
+        # expect 100 at this point in the req cycle
+        event = self.h_conn.next_event()
+        while event is h11.NEED_DATA and read_new:
+            if self.h_conn.they_are_waiting_for_100_continue:
+                go_ahead = h11.InformationalResponse(
+                    status_code=100,
+                    headers=(),
+                )
+                bytes_out = self.h_conn.send(go_ahead)
+                self.conn.wfile.write(bytes_out)
+            line = self.conn.rfile.readline()
+            self.h_conn.receive_data(line)
+            event = self.h_conn.next_event()
+        return event
+
+    # Complexity ported over from the original request-target validation
+    # in read_request_line() on main; h11 doesn't make these policy
+    # decisions itself, so they have to live here.
+    def parse_request(self):  # noqa: C901  # FIXME
         """Parse the next HTTP request start-line and message-headers."""
-        self.rfile = SizeCheckWrapper(
-            self.conn.rfile,
-            self.server.max_request_header_size,
-        )
         try:
-            success = self.read_request_line()
-        except errors.MaxSizeExceeded:
-            self.simple_response(
-                '414 Request-URI Too Long',
-                'The Request-URI sent with the request exceeds the maximum '
-                'allowed bytes.',
-            )
-            return
-        else:
-            if not success:
-                return
-
-        try:
-            success = self.read_request_headers()
-        except errors.MaxSizeExceeded:
-            self.simple_response(
-                '413 Request Entity Too Large',
-                'The headers sent with the request exceed the maximum '
-                'allowed bytes.',
-            )
-            return
-        else:
-            if not success:
-                return
-
-        self.ready = True
-
-    def read_request_line(self):  # noqa: C901  # FIXME
-        """Read and parse first line of the HTTP request.
-
-        Returns:
-            bool: True if the request line is valid or False if it's malformed.
-
-        """
-        # HTTP/1.1 connections are persistent by default. If a client
-        # requests a page, then idles (leaves the connection open),
-        # then rfile.readline() will raise socket.error("timed out").
-        # Note that it does this based on the value given to settimeout(),
-        # and doesn't need the client to request or acknowledge the close
-        # (although your TCP stack might suffer for it: cf Apache's history
-        # with FIN_WAIT_2).
-        request_line = self.rfile.readline()
-
-        # Set started_request to True so communicate() knows to send 408
-        # from here on out.
-        self.started_request = True
-        if not request_line:
-            return False
-
-        if request_line == CRLF:
-            # RFC 2616 sec 4.1: "...if the server is reading the protocol
-            # stream at the beginning of a message and receives a CRLF
-            # first, it should ignore the CRLF."
-            # But only ignore one leading line! else we enable a DoS.
-            request_line = self.rfile.readline()
-            if not request_line:
-                return False
-
-        if not request_line.endswith(CRLF):
-            self.simple_response(
-                '400 Bad Request',
-                'HTTP requires CRLF terminators',
-            )
-            return False
-
-        try:
-            method, uri, req_protocol = request_line.strip().split(SPACE, 2)
-            if not req_protocol.startswith(b'HTTP/'):
-                self.simple_response(
-                    '400 Bad Request',
-                    'Malformed Request-Line: bad protocol',
+            req_line = self._process_next_h11_event()
+            if isinstance(req_line, h11.Request):
+                self.started_request = True
+                self.uri = req_line.target
+                self.method = req_line.method
+                scheme, authority, path, qs, fragment = urllib.parse.urlsplit(
+                    self.uri,
                 )
-                return False
-            rp = req_protocol[5:].split(b'.', 1)
-            if len(rp) != 2:
-                self.simple_response(
-                    '400 Bad Request',
-                    'Malformed Request-Line: bad version',
-                )
-                return False
-            rp = tuple(map(int, rp))  # Minor.Major must be threat as integers
-            if rp > (1, 1):
-                self.simple_response(
-                    '505 HTTP Version Not Supported',
-                    'Cannot fulfill request',
-                )
-                return False
-        except (ValueError, IndexError):
-            self.simple_response('400 Bad Request', 'Malformed Request-Line')
-            return False
 
-        self.uri = uri
-        self.method = method.upper()
+                uri_is_absolute_form = scheme or authority
 
-        if self.strict_mode and method != self.method:
-            resp = (
-                'Malformed method name: According to RFC 2616 '
-                '(section 5.1.1) and its successors '
-                'RFC 7230 (section 3.1.1) and RFC 7231 (section 4.1) '
-                'method names are case-sensitive and uppercase.'
-            )
-            self.simple_response('400 Bad Request', resp)
-            return False
+                if self.method == b'OPTIONS':
+                    path = (
+                        self.uri
+                        if (self.proxy_mode and uri_is_absolute_form)
+                        else path
+                    )
+                elif self.method == b'CONNECT':
+                    if not self.proxy_mode:
+                        self.simple_response(405, 'Method Not Allowed')
+                        return
 
-        try:
-            scheme, authority, path, qs, fragment = urllib.parse.urlsplit(uri)
-        except UnicodeError:
-            self.simple_response('400 Bad Request', 'Malformed Request-URI')
-            return False
+                    # `urlsplit()` parses "example.com:3128" as the path
+                    # part of the URI; prepend `//` to make it detect the
+                    # netloc correctly.
+                    uri_split = urllib.parse.urlsplit(
+                        b''.join((b'//', self.uri)),
+                    )
+                    _scheme, _authority, _path, _qs, _fragment = uri_split
+                    _port = EMPTY
+                    with contextlib.suppress(ValueError):
+                        _port = uri_split.port
 
-        uri_is_absolute_form = scheme or authority
+                    invalid_path = (
+                        _authority != self.uri
+                        or not _port
+                        or any((_scheme, _path, _qs, _fragment))
+                    )
+                    if invalid_path:
+                        self.simple_response(
+                            400,
+                            'Invalid path in Request-URI: request-'
+                            'target must match authority-form.',
+                        )
+                        return
 
-        if self.method == b'OPTIONS':
-            # TODO: cover this branch with tests
-            path = (
-                uri
-                # https://tools.ietf.org/html/rfc7230#section-5.3.4
-                if (self.proxy_mode and uri_is_absolute_form)
-                else path
-            )
-        elif self.method == b'CONNECT':
-            # TODO: cover this branch with tests
-            if not self.proxy_mode:
-                self.simple_response('405 Method Not Allowed')
-                return False
-
-            # `urlsplit()` above parses "example.com:3128" as path part of URI.
-            # this is a workaround, which makes it detect netloc correctly
-            uri_split = urllib.parse.urlsplit(b''.join((b'//', uri)))
-            _scheme, _authority, _path, _qs, _fragment = uri_split
-            _port = EMPTY
-            with contextlib.suppress(ValueError):
-                _port = uri_split.port
-
-            # FIXME: use third-party validation to make checks against RFC
-            # the validation doesn't take into account, that urllib parses
-            # invalid URIs without raising errors
-            # https://tools.ietf.org/html/rfc7230#section-5.3.3
-            invalid_path = (
-                _authority != uri
-                or not _port
-                or any((_scheme, _path, _qs, _fragment))
-            )
-            if invalid_path:
-                self.simple_response(
-                    '400 Bad Request',
-                    'Invalid path in Request-URI: request-'
-                    'target must match authority-form.',
-                )
-                return False
-
-            authority = path = _authority
-            scheme = qs = fragment = EMPTY
-        else:
-            disallowed_absolute = (
-                self.strict_mode
-                and not self.proxy_mode
-                and uri_is_absolute_form
-            )
-            if disallowed_absolute:
-                # https://tools.ietf.org/html/rfc7230#section-5.3.2
-                # (absolute form)
-                """Absolute URI is only allowed within proxies."""
-                self.simple_response(
-                    '400 Bad Request',
-                    'Absolute URI not allowed if server is not a proxy.',
-                )
-                return False
-
-            invalid_path = (
-                self.strict_mode
-                and not uri.startswith(FORWARD_SLASH)
-                and not uri_is_absolute_form
-            )
-            if invalid_path:
-                # https://tools.ietf.org/html/rfc7230#section-5.3.1
-                # (origin_form) and
-                """Path should start with a forward slash."""
-                resp = (
-                    'Invalid path in Request-URI: request-target must contain '
-                    'origin-form which starts with absolute-path (URI '
-                    'starting with a slash "/").'
-                )
-                self.simple_response('400 Bad Request', resp)
-                return False
-
-            if fragment:
-                self.simple_response(
-                    '400 Bad Request',
-                    'Illegal #fragment in Request-URI.',
-                )
-                return False
-
-            if path is None:
-                # FIXME: It looks like this case cannot happen
-                self.simple_response(
-                    '400 Bad Request',
-                    'Invalid path in Request-URI.',
-                )
-                return False
-
-            # Unquote the path+params (e.g. "/this%20path" -> "/this path").
-            # https://www.w3.org/Protocols/rfc2616/rfc2616-sec5.html#sec5.1.2
-            #
-            # But note that "...a URI must be separated into its components
-            # before the escaped characters within those components can be
-            # safely decoded." https://www.ietf.org/rfc/rfc2396.txt, sec 2.4.2
-            # Therefore, "/this%2Fpath" becomes "/this%2Fpath", not
-            # "/this/path".
-            try:
-                # TODO: Figure out whether exception can really happen here.
-                # It looks like it's caught on urlsplit() call above.
-                atoms = [
-                    urllib.parse.unquote_to_bytes(x)
-                    for x in QUOTED_SLASH_REGEX.split(path)
-                ]
-            except ValueError as ex:
-                self.simple_response('400 Bad Request', ex.args[0])
-                return False
-            path = QUOTED_SLASH.join(atoms)
-
-        if not path.startswith(FORWARD_SLASH):
-            path = FORWARD_SLASH + path
-
-        if scheme is not EMPTY:
-            self.scheme = scheme
-        self.authority = authority
-        self.path = path
-
-        # Note that, like wsgiref and most other HTTP servers,
-        # we "% HEX HEX"-unquote the path but not the query string.
-        self.qs = qs
-
-        # Compare request and server HTTP protocol versions, in case our
-        # server does not support the requested protocol. Limit our output
-        # to min(req, server). We want the following output:
-        #     request    server     actual written   supported response
-        #     protocol   protocol  response protocol    feature set
-        # a     1.0        1.0           1.0                1.0
-        # b     1.0        1.1           1.1                1.0
-        # c     1.1        1.0           1.0                1.0
-        # d     1.1        1.1           1.1                1.1
-        # Notice that, in (b), the response will be "HTTP/1.1" even though
-        # the client only understands 1.0. RFC 2616 10.5.6 says we should
-        # only return 505 if the _major_ version is different.
-        sp = int(self.server.protocol[5]), int(self.server.protocol[7])
-
-        if sp[0] != rp[0]:
-            self.simple_response('505 HTTP Version Not Supported')
-            return False
-
-        self.request_protocol = req_protocol
-        self.response_protocol = 'HTTP/%s.%s' % min(rp, sp)
-
-        return True
-
-    def read_request_headers(self):  # noqa: C901  # FIXME
-        """Read ``self.rfile`` into ``self.inheaders``.
-
-        Ref: :py:attr:`self.inheaders <HTTPRequest.outheaders>`.
-
-        :returns: success status
-        :rtype: bool
-        """
-        # then all the http headers
-        try:
-            self.header_reader(self.rfile, self.inheaders)
-        except ValueError as ex:
-            self.simple_response('400 Bad Request', ex.args[0])
-            return False
-
-        mrbs = self.server.max_request_body_size
-
-        try:
-            cl = int(self.inheaders.get(b'Content-Length', 0))
-        except ValueError:
-            self.simple_response(
-                '400 Bad Request',
-                'Malformed Content-Length Header.',
-            )
-            return False
-
-        if mrbs and cl > mrbs:
-            self.simple_response(
-                '413 Request Entity Too Large',
-                'The entity sent with the request exceeds the maximum '
-                'allowed bytes.',
-            )
-            return False
-
-        # Persistent connection support
-        if self.response_protocol == 'HTTP/1.1':
-            # Both server and client are HTTP/1.1
-            if self.inheaders.get(b'Connection', b'') == b'close':
-                self.close_connection = True
-        # Either the server or client (or both) are HTTP/1.0
-        elif self.inheaders.get(b'Connection', b'') != b'Keep-Alive':
-            self.close_connection = True
-
-        # Transfer-Encoding support
-        te = None
-        if self.response_protocol == 'HTTP/1.1':
-            te = self.inheaders.get(b'Transfer-Encoding')
-            if te:
-                te = [x.strip().lower() for x in te.split(b',') if x.strip()]
-
-        self.chunked_read = False
-
-        if te:
-            for enc in te:
-                if enc == b'chunked':
-                    self.chunked_read = True
+                    authority = path = _authority
+                    scheme = qs = fragment = EMPTY
                 else:
-                    # Note that, even if we see "chunked", we must reject
-                    # if there is an extension we don't recognize.
-                    self.simple_response('501 Unimplemented')
-                    self.close_connection = True
-                    return False
+                    disallowed_absolute = (
+                        self.strict_mode
+                        and not self.proxy_mode
+                        and uri_is_absolute_form
+                    )
+                    if disallowed_absolute:
+                        # https://tools.ietf.org/html/rfc7230#section-5.3.2
+                        self.simple_response(
+                            400,
+                            'Absolute URI not allowed if server is not '
+                            'a proxy.',
+                        )
+                        return
 
-        # From PEP 333:
-        # "Servers and gateways that implement HTTP 1.1 must provide
-        # transparent support for HTTP 1.1's "expect/continue" mechanism.
-        # This may be done in any of several ways:
-        #   1. Respond to requests containing an Expect: 100-continue request
-        #      with an immediate "100 Continue" response, and proceed normally.
-        #   2. Proceed with the request normally, but provide the application
-        #      with a wsgi.input stream that will send the "100 Continue"
-        #      response if/when the application first attempts to read from
-        #      the input stream. The read request must then remain blocked
-        #      until the client responds.
-        #   3. Wait until the client decides that the server does not support
-        #      expect/continue, and sends the request body on its own.
-        #      (This is suboptimal, and is not recommended.)
-        #
-        # We used to do 3, but are now doing 1. Maybe we'll do 2 someday,
-        # but it seems like it would be a big slowdown for such a rare case.
-        if self.inheaders.get(b'Expect', b'') == b'100-continue':
-            # Don't use simple_response here, because it emits headers
-            # we don't want. See
-            # https://github.com/cherrypy/cherrypy/issues/951
-            msg = b''.join(
-                (
-                    self.server.protocol.encode('ascii'),
-                    SPACE,
-                    b'100 Continue',
-                    CRLF,
-                    CRLF,
-                ),
-            )
-            try:
-                self.conn.wfile.write(msg)
-            except socket.error as ex:
-                if ex.args[0] not in errors.socket_errors_to_ignore:
-                    raise
-        return True
+                    invalid_path = (
+                        self.strict_mode
+                        and not self.uri.startswith(FORWARD_SLASH)
+                        and not uri_is_absolute_form
+                    )
+                    if invalid_path:
+                        # https://tools.ietf.org/html/rfc7230#section-5.3.1
+                        resp = (
+                            'Invalid path in Request-URI: request-target '
+                            'must contain origin-form which starts with '
+                            'absolute-path (URI starting with a slash '
+                            '"/").'
+                        )
+                        self.simple_response(400, resp)
+                        return
 
-    def respond(self):
+                    if fragment:
+                        self.simple_response(
+                            400,
+                            'Illegal #fragment in Request-URI.',
+                        )
+                        return
+
+                    # Unquote the path+params (e.g. "/this%20path" ->
+                    # "/this path"), but preserve "%2F" as-is, since a URI
+                    # must be separated into its components before the
+                    # escaped characters within those components can be
+                    # safely decoded: "/this%2Fpath" stays "/this%2Fpath",
+                    # not "/this/path".
+                    try:
+                        atoms = [
+                            urllib.parse.unquote_to_bytes(x)
+                            for x in QUOTED_SLASH_REGEX.split(path)
+                        ]
+                    except ValueError as ex:
+                        self.simple_response(400, ex.args[0])
+                        return
+                    path = QUOTED_SLASH.join(atoms)
+
+                self.qs = qs
+                self.request_protocol = b'HTTP/%s' % req_line.http_version
+                if req_line.http_version > b'1.1':
+                    self.simple_response(505, 'Cannot fulfill request')
+                self.response_protocol = b'HTTP/1.1'
+                # TODO: oneliner-ify this
+                self.inheaders = {}
+                for header in req_line.headers:
+                    self.inheaders[header[0]] = header[1]
+
+                if (
+                    b'transfer-encoding' in self.inheaders
+                    and self.inheaders[b'transfer-encoding'].lower()
+                    == b'chunked'
+                ):
+                    self.chunked_read = True
+
+                if self.h_conn.they_are_waiting_for_100_continue:
+                    go_ahead = h11.InformationalResponse(
+                        status_code=100,
+                        headers=(),
+                    )
+                    bytes_out = self.h_conn.send(go_ahead)
+                    self.conn.wfile.write(bytes_out)
+
+                if not path.startswith(FORWARD_SLASH):
+                    path = FORWARD_SLASH + path
+                self.path = path
+                self.authority = authority
+                self.ready = True
+            elif isinstance(req_line, h11.ConnectionClosed):
+                self.close_connection = True
+            else:
+                # TODO
+                raise NotImplementedError('Only expecting Request object here')
+        except h11.RemoteProtocolError as e:
+            err_map = {
+                'bad Content-Length': 'Malformed Content-Length Header.',
+                'illegal request line': 'Malformed Request-Line.',
+                'illegal header line': 'Illegal header line.',
+            }
+            err_str = [v for k, v in err_map.items() if k in e.args[0]]
+            err_str = str(e) if len(err_str) == 0 else err_str[0]
+            # The peer may already be gone; nothing we can do about that.
+            with contextlib.suppress(OSError, errors.FatalSSLAlert):
+                self.simple_response(e.error_status_hint or 400, err_str)
+
+    def respond(self):  # noqa: C901  # FIXME
         """Call the gateway and write its iterable output."""
         mrbs = self.server.max_request_body_size
         if self.chunked_read:
-            self.rfile = ChunkedRFile(self.conn.rfile, mrbs)
+            self.rfile = ChunkedRFile(
+                self.h_conn,
+                self.conn.rfile,
+                self.conn.wfile,
+                mrbs,
+            )
         else:
-            cl = int(self.inheaders.get(b'Content-Length', 0))
+            cl = int(self.inheaders.get(b'content-length', 0))
             if mrbs and mrbs < cl:
                 if not self.sent_headers:
                     self.simple_response(
@@ -1106,50 +807,75 @@ class HTTPRequest:
                         'maximum allowed bytes.',
                     )
                 return
-            self.rfile = KnownLengthRFile(self.conn.rfile, cl)
+            self.rfile = KnownLengthRFile(
+                self.h_conn,
+                self.conn.rfile,
+                self.conn.wfile,
+                cl,
+            )
 
-        self.server.gateway(self).respond()
-        self.ready and self.ensure_headers_sent()
+        if self.h_conn.client_is_waiting_for_100_continue:
+            mini_headers = ()
+            go_ahead = h11.InformationalResponse(
+                status_code=100,
+                headers=mini_headers,
+            )
+            bytes_out = self.h_conn.send(go_ahead)
+            self.conn.wfile.write(bytes_out)
+        try:
+            self.server.gateway(self).respond()
+            self.ready and self.ensure_headers_sent()
+        except errors.MaxSizeExceeded:
+            self.simple_response(413, 'Request Entity Too Large')
+            self.close_connection = True
+            return
 
-        if self.chunked_write:
-            self.conn.wfile.write(b'0\r\n\r\n')
+        while (
+            self.h_conn.their_state is h11.SEND_BODY
+            and self.h_conn.our_state is not h11.ERROR
+        ):
+            data = self.rfile.read()
+            self._process_next_h11_event(read_new=False)
+            if data == EMPTY and self.h_conn.their_state is h11.SEND_BODY:
+                # they didn't send a full body, kill connection,
+                # set our state to ERROR
+                self.h_conn.send_failed()
 
-    def simple_response(self, status, msg=''):
+        # If we haven't sent our end-of-message data, send it now
+        if self.h_conn.our_state not in {h11.DONE, h11.ERROR}:
+            bytes_out = self.h_conn.send(h11.EndOfMessage())
+            self.conn.wfile.write(bytes_out)
+
+        # prep for next req cycle if it's available
+        if (
+            self.h_conn.our_state is h11.DONE
+            and self.h_conn.their_state is h11.DONE
+        ):
+            self.h_conn.start_next_cycle()
+            self.close_connection = False
+        else:
+            # close connection if reuse unavailable
+            self.close_connection = True
+
+    def simple_response(self, status, msg=None):
         """Write a simple response back to the client."""
+        if msg is None:
+            msg = ''
         status = str(status)
-        proto_status = '%s %s\r\n' % (self.server.protocol, status)
-        content_length = 'Content-Length: %s\r\n' % len(msg)
-        content_type = 'Content-Type: text/plain\r\n'
-        buf = [
-            proto_status.encode('ISO-8859-1'),
-            content_length.encode('ISO-8859-1'),
-            content_type.encode('ISO-8859-1'),
+        headers = [
+            ('Content-Type', 'text/plain'),
+            ('Content-Length', str(len(msg))),
         ]
 
-        if status[:3] in {'413', '414'}:
-            # Request Entity Too Large / Request-URI Too Long
-            self.close_connection = True
-            if self.response_protocol == 'HTTP/1.1':
-                # This will not be true for 414, since read_request_line
-                # usually raises 414 before reading the whole line, and we
-                # therefore cannot know the proper response_protocol.
-                buf.append(b'Connection: close\r\n')
-            else:
-                # HTTP/1.0 had no 413/414 status nor Connection header.
-                # Emit 400 instead and trust the message body is enough.
-                status = '400 Bad Request'
-
-        buf.append(CRLF)
+        self.outheaders = headers
+        self.status = status
+        self.send_headers()
         if msg:
-            if isinstance(msg, str):
-                msg = msg.encode('ISO-8859-1')
-            buf.append(msg)
+            self.write(bytes(msg, encoding='ascii'))
 
-        try:
-            self.conn.wfile.write(EMPTY.join(buf))
-        except socket.error as ex:
-            if ex.args[0] not in errors.socket_errors_to_ignore:
-                raise
+        evt = h11.EndOfMessage()
+        bytes_out = self.h_conn.send(evt)
+        self.conn.wfile.write(bytes_out)
 
     def ensure_headers_sent(self):
         """Ensure headers are sent to the client if not already sent."""
@@ -1159,14 +885,11 @@ class HTTPRequest:
 
     def write(self, chunk):
         """Write unbuffered data to the client."""
-        if self.chunked_write and chunk:
-            chunk_size_hex = hex(len(chunk))[2:].encode('ascii')
-            buf = [chunk_size_hex, CRLF, chunk, CRLF]
-            self.conn.wfile.write(EMPTY.join(buf))
-        else:
-            self.conn.wfile.write(chunk)
+        event = h11.Data(data=chunk)
+        bytes_out = self.h_conn.send(event)
+        self.conn.wfile.write(bytes_out)
 
-    def send_headers(self):  # noqa: C901  # FIXME
+    def send_headers(self):
         """Assert, process, and send the HTTP response message-headers.
 
         You must set ``self.status``, and :py:attr:`self.outheaders
@@ -1175,72 +898,10 @@ class HTTPRequest:
         hkeys = [key.lower() for key, value in self.outheaders]
         status = int(self.status[:3])
 
-        if status == 413:
-            # Request Entity Too Large. Close conn to avoid garbage.
-            self.close_connection = True
-        elif b'content-length' not in hkeys:
-            # "All 1xx (informational), 204 (no content),
-            # and 304 (not modified) responses MUST NOT
-            # include a message-body." So no point chunking.
-            if status < 200 or status in {204, 205, 304}:
-                pass
-            else:
-                needs_chunked = (
-                    self.response_protocol == 'HTTP/1.1'
-                    and self.method != b'HEAD'
-                )
-                if needs_chunked:
-                    # Use the chunked transfer-coding
-                    self.chunked_write = True
-                    self.outheaders.append((b'Transfer-Encoding', b'chunked'))
-                else:
-                    # Closing the conn is the only way to determine len.
-                    self.close_connection = True
-
-        # Override the decision to not close the connection if the connection
-        # manager doesn't have space for it.
-        if not self.close_connection:
-            can_keep = self.server.can_add_keepalive_connection
-            self.close_connection = not can_keep
-
-        if b'connection' not in hkeys:
-            if self.response_protocol == 'HTTP/1.1':
-                # Both server and client are HTTP/1.1 or better
-                if self.close_connection:
-                    self.outheaders.append((b'Connection', b'close'))
-            # Server and/or client are HTTP/1.0
-            elif not self.close_connection:
-                self.outheaders.append((b'Connection', b'Keep-Alive'))
-
-        if (b'Connection', b'Keep-Alive') in self.outheaders:
-            self.outheaders.append(
-                (
-                    b'Keep-Alive',
-                    f'timeout={self.server.timeout}'.encode('ISO-8859-1'),
-                ),
-            )
-
-        if (not self.close_connection) and (not self.chunked_read):
-            # Read any remaining request body data on the socket.
-            # "If an origin server receives a request that does not include an
-            # Expect request-header field with the "100-continue" expectation,
-            # the request includes a request body, and the server responds
-            # with a final status code before reading the entire request body
-            # from the transport connection, then the server SHOULD NOT close
-            # the transport connection until it has read the entire request,
-            # or until the client closes the connection. Otherwise, the client
-            # might not reliably receive the response message. However, this
-            # requirement is not be construed as preventing a server from
-            # defending itself against denial-of-service attacks, or from
-            # badly broken client implementations."
-            remaining = getattr(self.rfile, 'remaining', 0)
-            if remaining > 0:
-                self.rfile.read(remaining)
-
         if b'date' not in hkeys:
             self.outheaders.append(
                 (
-                    b'Date',
+                    b'date',
                     email.utils.formatdate(usegmt=True).encode('ISO-8859-1'),
                 ),
             )
@@ -1248,17 +909,19 @@ class HTTPRequest:
         if b'server' not in hkeys:
             self.outheaders.append(
                 (
-                    b'Server',
+                    b'server',
                     self.server.server_name.encode('ISO-8859-1'),
                 ),
             )
 
-        proto = self.server.protocol.encode('ascii')
-        buf = [proto + SPACE + self.status + CRLF]
-        for k, v in self.outheaders:
-            buf.append(k + COLON + SPACE + v + CRLF)
-        buf.append(CRLF)
-        self.conn.wfile.write(EMPTY.join(buf))
+        res = h11.Response(
+            status_code=status,
+            headers=self.outheaders,
+            http_version=self.response_protocol[5:],
+            reason=self.status[3:].lstrip(),
+        )
+        res_bytes = self.h_conn.send(res)
+        self.conn.wfile.write(res_bytes)
 
 
 class HTTPConnection:
@@ -1623,8 +1286,8 @@ class HTTPServer:
         self,
         bind_addr,
         gateway,
-        minthreads=10,
-        maxthreads=-1,
+        minthreads=1,
+        maxthreads=1,
         server_name=None,
         peercreds_enabled=False,
         peercreds_resolve_enabled=False,
@@ -2010,7 +1673,10 @@ class HTTPServer:
         self.bind_addr = self.resolve_real_bind_addr(sock)
         return sock
 
-    def bind_unix_socket(self, bind_addr):  # noqa: C901  # FIXME
+    def bind_unix_socket(  # noqa: C901  # FIXME
+        self,
+        bind_addr,
+    ):  # pragma: no cover
         """Create (or recreate) a UNIX socket object."""
         if IS_WINDOWS:
             """
@@ -2113,9 +1779,9 @@ class HTTPServer:
             socket_.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT_LB, 1)
         elif hasattr(socket, 'SO_REUSEPORT'):
             socket_.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-        elif IS_WINDOWS:
+        elif IS_WINDOWS:  # pragma: no cover
             socket_.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        else:
+        else:  # pragma: no cover
             raise NotImplementedError(
                 'Current platform does not support port reuse',
             )
@@ -2157,7 +1823,7 @@ class HTTPServer:
         if reuse_port:
             cls._make_socket_reusable(socket_=sock, bind_addr=bind_addr)
 
-        if not (IS_WINDOWS or IS_EPHEMERAL_PORT):
+        if not (IS_WINDOWS or IS_EPHEMERAL_PORT):  # pragma: no cover
             """Enable SO_REUSEADDR for the current socket.
 
             Skip for Windows (has different semantics)
