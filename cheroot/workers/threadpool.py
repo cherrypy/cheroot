@@ -352,7 +352,9 @@ class ThreadPool:
 
         workers = [self._spawn_worker() for i in range(n_new)]
         for worker in workers:
-            while not worker.ready:
+            # A new thread may take a retirement request that shrink()
+            # queued, and exit before it is seen as ready
+            while not worker.ready and worker.is_alive():
                 time.sleep(0.1)
         self._threads.extend(workers)
 

@@ -1162,6 +1162,47 @@ def test_threadpool_shrink_skips_threads_shutting_down(
     assert _wait_for_thread_count(pool, 1)
 
 
+class _BlockingConnection:
+    """A connection that keeps its worker busy until it is released."""
+
+    def __init__(self) -> None:
+        """Create the events that report and end the worker's wait."""
+        self.taken = threading.Event()
+        self.release = threading.Event()
+
+    def communicate(self) -> bool:
+        """Block the worker, then ask it to close the connection."""
+        self.taken.set()
+        self.release.wait(10)
+        return False
+
+    def close(self) -> None:
+        """Have nothing to close."""
+
+
+def test_threadpool_grows_while_a_retirement_is_pending(
+    single_thread_pool: ThreadPool,
+) -> None:
+    """Test that grow() returns if its new thread takes a retirement."""
+    pool = single_thread_pool
+    busy_connections = (_BlockingConnection(), _BlockingConnection())
+    # One thread for each connection
+    pool.grow(len(busy_connections) - pool.min)
+    grower = threading.Thread(target=pool.grow, args=(1,), daemon=True)
+    with contextlib.ExitStack() as cleanup:
+        for conn in busy_connections:
+            cleanup.callback(conn.release.set)
+            pool.put(conn)
+        assert all(conn.taken.wait(10) for conn in busy_connections)
+        # No thread is idle, so the request for the one thread above the
+        # minimum waits for the new thread
+        pool.shrink(len(busy_connections))
+        grower.start()
+        grower.join(10)
+        assert not grower.is_alive()
+    assert _wait_for_thread_count(pool, 2)
+
+
 def test_overload_results_in_suitable_http_error(request):
     """A server that can't keep up with requests returns a 503 HTTP error."""
     localhost = '127.0.0.1'
