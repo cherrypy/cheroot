@@ -38,7 +38,7 @@ cryptography==51.0.1
     # via
     #   pyopenssl
     #   trustme
-distlib==0.4.4
+distlib==0.4.5
     # via virtualenv
 docopt==0.6.2
     # via pytest-watch
@@ -52,13 +52,13 @@ domdf-python-tools==3.11.0
     # via jaraco-packaging
 execnet==2.1.2
     # via pytest-xdist
-filelock==4.3.3
+filelock==4.5.1
     # via
     #   python-discovery
     #   virtualenv
 furo==2025.12.19
     # via -r dependencies/direct/build-docs.in
-idna==3.21
+idna==3.22
     # via
     #   requests
     #   trustme
@@ -121,12 +121,13 @@ packaging==26.4
     #   virtualenv
 pbr==7.1.3
     # via sphinxcontrib-apidoc
-platformdirs==4.14.9
+platformdirs==4.14.10
     # via virtualenv
 pluggy==1.7.0
     # via
     #   pytest
     #   pytest-cov
+    #   pytest-xdist
 portend==3.2.1
     # via -r dependencies/direct/py.in
 pprintpp==0.4.0
@@ -173,11 +174,11 @@ pytest-sugar==1.1.1
     # via -r dependencies/direct/py.in
 pytest-watch==4.2.0
     # via -r dependencies/direct/py.in
-pytest-xdist==3.8.0
+pytest-xdist==3.9.0
     # via -r dependencies/direct/py.in
 python-dateutil==4.0.0
     # via tempora
-python-discovery==1.9.10
+python-discovery==1.9.11
     # via virtualenv
 pyyaml==6.0.4
     # via myst-parser
@@ -238,7 +239,7 @@ sphinxcontrib-towncrier==0.5.0a0
     # via -r dependencies/direct/build-docs.in
 tempora==5.13.0
     # via portend
-termcolor==3.3.0
+termcolor==3.4.0
     # via pytest-sugar
 towncrier==26.9.0
     # via sphinxcontrib-towncrier
@@ -263,7 +264,7 @@ tzdata==2026.6
     # via python-dateutil
 urllib3==2.8.0
     # via requests
-virtualenv==21.16.0
+virtualenv==21.17.4
     # via build
 watchdog==7.1.1
     # via pytest-watch
