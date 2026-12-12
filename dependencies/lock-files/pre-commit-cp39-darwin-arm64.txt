@@ -6,7 +6,7 @@
 #
 cfgv==3.4.0
     # via pre-commit
-distlib==0.4.4
+distlib==0.4.5
     # via virtualenv
 filelock==3.19.1
     # via
@@ -22,7 +22,7 @@ platformdirs==4.4.0
     # via virtualenv
 pre-commit==4.3.0
     # via -r dependencies/direct/pre-commit.in
-python-discovery==1.9.10
+python-discovery==1.9.11
     # via virtualenv
 pyyaml==6.0.3
     # via pre-commit
