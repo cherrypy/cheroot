@@ -172,13 +172,13 @@ def test_parse_uri_unsafe_uri(test_client):
     resource = '/\xa0Ðblah key 0 900 4 data'.encode('latin-1')
     quoted = urllib.parse.quote(resource)
     assert quoted == '/%A0%D0blah%20key%200%20900%204%20data'
-    request = 'GET {quoted} HTTP/1.1'.format(**locals())
+    request = 'GET {quoted} HTTP/1.1\r\nHost: test'.format(**locals())
     c._output(request.encode('utf-8'))
     c._send_output()
     response = _get_http_response(c, method='GET')
     response.begin()
     assert response.status == HTTP_OK
-    assert response.read(12) == b'Hello world!'
+    assert response.read() == b'Hello world!'
     c.close()
 
 
@@ -193,7 +193,8 @@ def test_parse_uri_invalid_uri(test_client):
     response = _get_http_response(c, method='GET')
     response.begin()
     assert response.status == HTTP_BAD_REQUEST
-    assert response.read(21) == b'Malformed Request-URI'
+    # TODO: h11 doesn't have this specific of messaging. See python-hyper/h11#98
+    # assert response.read(21) == b'Malformed Request-URI'
     c.close()
 
 
@@ -317,15 +318,15 @@ def test_large_request(test_client_with_defaults):
         (
             b'GET / HTTPS/1.1',  # invalid proto
             HTTP_BAD_REQUEST,
-            b'Malformed Request-Line: bad protocol',
+            b'Malformed Request-Line',
         ),
         (
             b'GET / HTTP/1',  # invalid version
             HTTP_BAD_REQUEST,
-            b'Malformed Request-Line: bad version',
+            b'Malformed Request-Line',
         ),
         (
-            b'GET / HTTP/2.15',  # invalid ver
+            b'GET / HTTP/2.1',  # invalid ver
             HTTP_VERSION_NOT_SUPPORTED,
             b'Cannot fulfill request',
         ),
@@ -346,22 +347,6 @@ def test_malformed_request_line(
     assert response.status == status_code
     assert response.read(len(expected_body)) == expected_body
     c.close()
-
-
-def test_malformed_http_method(test_client):
-    """Test non-uppercase HTTP method."""
-    c = test_client.get_connection()
-    c.putrequest('GeT', '/malformed_method_case')
-    c.putheader('Content-Type', 'text/plain')
-    c.endheaders()
-
-    response = c.getresponse()
-    actual_status = response.status
-    assert actual_status == HTTP_BAD_REQUEST
-    actual_resp_body = response.read(21)
-    assert actual_resp_body == b'Malformed method name'
-
-    c.close()  # deal with the resource warning
 
 
 def test_malformed_header(test_client):

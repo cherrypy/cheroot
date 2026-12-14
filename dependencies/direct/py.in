@@ -17,8 +17,6 @@ requests[use_chardet_on_py3]
 coverage >= 6.2
 jaraco.context
 
-jaraco.text >= 3.1
-
 portend
 
 pyopenssl

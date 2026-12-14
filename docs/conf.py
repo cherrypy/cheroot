@@ -167,6 +167,14 @@ nitpick_ignore = [
     ('py:meth', 'cheroot.connections.ConnectionManager.get_conn'),
     # Ref: https://github.com/pyca/pyopenssl/issues/1012
     ('py:class', 'pyopenssl:OpenSSL.SSL.Context'),
+    # RFile is intentionally not part of the public API (not in
+    # __all__), but :show-inheritance: still links to it as a base
+    # class of KnownLengthRFile/ChunkedRFile.
+    ('py:class', 'cheroot.server.RFile'),
+    # These classes no longer exist; CHANGES.rst references them
+    # as a historical record of a past release.
+    ('py:class', 'cheroot.server.HeaderReader'),
+    ('py:class', 'cheroot.server.DropUnderscoreHeaderReader'),
 ]
 
 # -- Options for towncrier_draft extension -----------------------------------
