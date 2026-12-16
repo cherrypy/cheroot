@@ -1,5 +1,7 @@
 """Tests for :py:mod:`cheroot.makefile`."""
 
+import socket
+
 from cheroot import makefile
 
 
@@ -51,3 +53,20 @@ def test_bytes_written():
     wfile = makefile.MakeFile(sock, 'w')
     wfile.write(b'bar')
     assert wfile.bytes_written == 3
+
+
+def test_nonblocking_read_returns_none() -> None:
+    """Reader should handle non-blocking reads returning None."""
+    payload = b'foo'
+    sock_read, sock_write = socket.socketpair()
+    with sock_read:
+        with sock_write:
+            sock_read.settimeout(0)
+            with makefile.MakeFile(sock_read, 'r') as rfile:
+                assert rfile.read(1) is None
+                assert rfile.readline() == b''
+                assert rfile.bytes_read == 0
+
+                sock_write.sendall(payload)
+                assert rfile.read(len(payload)) == payload
+                assert rfile.bytes_read == len(payload)
