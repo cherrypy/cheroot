@@ -46,7 +46,8 @@ class StreamReader(io.BufferedReader):
     def read(self, *args, **kwargs):
         """Capture bytes read."""
         val = super().read(*args, **kwargs)
-        self.bytes_read += len(val)
+        if val is not None:
+            self.bytes_read += len(val)
         return val
 
     def has_data(self):
