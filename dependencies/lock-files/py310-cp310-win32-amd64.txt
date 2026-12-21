@@ -59,7 +59,7 @@ jaraco-text==4.3.0
     # via
     #   -r dependencies/direct/py.in
     #   jaraco-collections
-markdown-it-py==4.3.0
+markdown-it-py==4.4.0
     # via rich
 mdurl==0.1.2
     # via markdown-it-py
@@ -165,7 +165,7 @@ typing-inspection==0.4.5
     # via pydantic
 tzdata==2026.6
     # via python-dateutil
-urllib3==2.8.0
+urllib3==2.8.1
     # via requests
 watchdog==6.0.0
     # via pytest-watch

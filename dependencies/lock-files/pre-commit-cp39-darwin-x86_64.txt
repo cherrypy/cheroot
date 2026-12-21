@@ -22,7 +22,7 @@ platformdirs==4.4.0
     # via virtualenv
 pre-commit==4.3.0
     # via -r dependencies/direct/pre-commit.in
-python-discovery==1.9.12
+python-discovery==1.9.15
     # via virtualenv
 pyyaml==6.0.3
     # via pre-commit
