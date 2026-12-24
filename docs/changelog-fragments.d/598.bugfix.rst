@@ -1,0 +1,6 @@
+Fixed :py:meth:`HTTPServer.stop <cheroot.server.HTTPServer.stop>` being
+ignored when it was called while :py:meth:`HTTPServer.prepare
+<cheroot.server.HTTPServer.prepare>` was still running. The server now
+releases its resources and does not start serving.
+
+-- by :user:`M-Colley`
