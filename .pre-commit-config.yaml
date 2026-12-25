@@ -184,10 +184,17 @@ repos:
     - flake8-2020 ~= 1.8.1
     - flake8-annotations ~= 3.2.0
     - flake8-length ~= 0.3.1
-    - flake8-logging-format ~= 2024.24.12
+    # NOTE: `flake8-logging-format` hasn't had updates since 2024 and
+    # NOTE: thus gained an unresolved incompatibility with Python 3.14.
+    - flake8-logging-format ~= 2024.24.12; python_version < "3.14"
     - flake8-pytest-style ~= 2.2.0
     - flake8-spellcheck ~= 0.28.0
     - flake8-typing-as-t ~= 1.1.0
+    # NOTE: `setuptools` provides `pkg_resources` needed by
+    # NOTE: `flake8-logging-format`. `setuptools` stopped being bundled
+    # NOTE: in CPython starting Python 3.12. The latest version of
+    # NOTE: `setuptools` that's a part of Python 3.11.14 is v79.0.1.
+    - setuptools < 81; python_version >= "3.12" and python_version < "3.14"
     - wemake-python-styleguide ~= 1.4.0
     types: []
     types_or:
