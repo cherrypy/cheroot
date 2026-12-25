@@ -1,0 +1,4 @@
+Fixed ``KnownLengthRFile`` silently returning a truncated request
+body when the connection closed before the declared
+``Content-Length`` bytes arrived. Reading such a body now raises
+``IOError`` so the incomplete message is not processed as complete.

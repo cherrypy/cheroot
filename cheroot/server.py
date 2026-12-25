@@ -397,14 +397,23 @@ class KnownLengthRFile:
         """
         if self.remaining == 0:
             return b''
-        if size is None:
+        if size is None or size < 0:
             size = self.remaining
         else:
             size = min(size, self.remaining)
 
-        data = self.rfile.read(size)
-        self.remaining -= len(data)
-        return data
+        chunks = []
+        while size > 0:
+            chunk = self.rfile.read(size)
+            if not chunk:
+                raise IOError(
+                    'Request body ended before the declared '
+                    'Content-Length was received',
+                )
+            chunks.append(chunk)
+            size -= len(chunk)
+            self.remaining -= len(chunk)
+        return b''.join(chunks)
 
     def readline(self, size=None):
         """Read a single line from ``rfile`` buffer and return it.
@@ -423,6 +432,11 @@ class KnownLengthRFile:
             size = min(size, self.remaining)
 
         data = self.rfile.readline(size)
+        if not data:
+            raise IOError(
+                'Request body ended before the declared '
+                'Content-Length was received',
+            )
         self.remaining -= len(data)
         return data
 
