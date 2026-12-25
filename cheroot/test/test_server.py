@@ -1,6 +1,7 @@
 """Tests for the HTTP server."""
 
 import gc
+import io
 import os
 import pathlib
 import queue
@@ -20,7 +21,7 @@ import requests
 import requests_unixsocket
 
 from .._compat import IS_LINUX, IS_MACOS, IS_WINDOWS, SYS_PLATFORM, bton, ntob
-from ..server import IS_UID_GID_RESOLVABLE, Gateway, HTTPServer
+from ..server import IS_UID_GID_RESOLVABLE, Gateway, HTTPServer, KnownLengthRFile
 from ..testing import (
     ANY_INTERFACE_IPV4,
     ANY_INTERFACE_IPV6,
@@ -627,3 +628,25 @@ def test_overload_thread_does_not_leak():
     # We use special exit code to indicate success, rather than normal zero, so
     # the test doesn't acidentally pass:
     assert process.returncode == SUCCESSFUL_SUBPROCESS_EXIT
+
+
+def test_known_length_rfile_raises_on_premature_eof():
+    """A body shorter than Content-Length must not look complete."""
+    rfile = KnownLengthRFile(io.BytesIO(b'A'), 10)
+    with pytest.raises(IOError, match='Content-Length'):
+        rfile.read(10)
+
+
+def test_known_length_rfile_readline_raises_on_premature_eof():
+    """EOF before any body bytes arrive is an incomplete message."""
+    rfile = KnownLengthRFile(io.BytesIO(b''), 10)
+    with pytest.raises(IOError, match='Content-Length'):
+        rfile.readline()
+
+
+def test_known_length_rfile_reads_exact_body():
+    """A complete body is returned unchanged, then EOF is clean."""
+    rfile = KnownLengthRFile(io.BytesIO(b'0123456789extra'), 10)
+    assert rfile.read(4) == b'0123'
+    assert rfile.read() == b'456789'
+    assert rfile.read() == b''
