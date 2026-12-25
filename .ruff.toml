@@ -122,6 +122,8 @@ ignore = [
   "RUF052",  # used-dummy-variable  # FIXME
   "RUF100",  # Ruff doesn't know about WPS
   "RUF102",  # Ruff doesn't know about WPS
+  "RUF105",  # noqa-comments  # other linters share `noqa` codes
+  "RUF106",  # rule-codes-in-suppression-comments  # same, for `ruff:ignore`
 
   "S104",  # hardcoded-bind-all-interfaces  # FIXME / noqa
 
