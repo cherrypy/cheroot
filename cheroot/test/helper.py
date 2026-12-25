@@ -1,6 +1,6 @@
 """A library of helper functions for the Cheroot test suite."""
 
-import datetime
+import datetime as dt
 import http.client
 import logging
 import os
@@ -101,7 +101,7 @@ class CherootWebCase(webtest.WebCase):
             diff = dt1 - dt2
         else:
             diff = dt2 - dt1
-        if not diff < datetime.timedelta(seconds=seconds):
+        if not diff < dt.timedelta(seconds=seconds):
             raise AssertionError(
                 '%r and %r are not within %r seconds.' % (dt1, dt2, seconds),
             )
