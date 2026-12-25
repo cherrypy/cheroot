@@ -21,7 +21,12 @@ import requests
 import requests_unixsocket
 
 from .._compat import IS_LINUX, IS_MACOS, IS_WINDOWS, SYS_PLATFORM, bton, ntob
-from ..server import IS_UID_GID_RESOLVABLE, Gateway, HTTPServer, KnownLengthRFile
+from ..server import (
+    IS_UID_GID_RESOLVABLE,
+    Gateway,
+    HTTPServer,
+    KnownLengthRFile,
+)
 from ..testing import (
     ANY_INTERFACE_IPV4,
     ANY_INTERFACE_IPV6,
