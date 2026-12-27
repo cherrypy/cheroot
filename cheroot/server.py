@@ -604,6 +604,9 @@ class HTTPRequest:
         self.sent_headers = False
         self.close_connection = self.__class__.close_connection
         self.chunked_read = False
+        # The raw request-line bytes, kept so a request line that h11
+        # rejects can be re-examined to say why (see parse_request).
+        self._raw_request_line = None
         self.chunked_write = self.__class__.chunked_write
         self.proxy_mode = proxy_mode
         self.strict_mode = strict_mode
@@ -628,9 +631,32 @@ class HTTPRequest:
                 bytes_out = self.h_conn.send(go_ahead)
                 self.conn.wfile.write(bytes_out)
             line = self.conn.rfile.readline()
+            if self._raw_request_line is None:
+                # The first line read in a request cycle is the
+                # request line; keep it in case h11 rejects it.
+                self._raw_request_line = line
             self.h_conn.receive_data(line)
             event = self.h_conn.next_event()
         return event
+
+    def _malformed_request_line_detail(self):
+        """Say why the request line is malformed.
+
+        h11 rejects a bad request line with a single generic error, so
+        the raw line (captured in :py:meth:`_process_next_h11_event`) is
+        re-examined here to restore the specific reasons the native
+        parser used to give.
+        """
+        raw = (self._raw_request_line or EMPTY).strip()
+        try:
+            _method, _uri, protocol = raw.split(SPACE, 2)
+        except ValueError:
+            return 'Malformed Request-Line'
+        if not protocol.startswith(b'HTTP/'):
+            return 'Malformed Request-Line: bad protocol'
+        if len(protocol[len(b'HTTP/') :].split(b'.', 1)) != 2:
+            return 'Malformed Request-Line: bad version'
+        return 'Malformed Request-Line'
 
     # Complexity ported over from the original request-target validation
     # in read_request_line() on main; h11 doesn't make these policy
@@ -778,11 +804,17 @@ class HTTPRequest:
         except h11.RemoteProtocolError as e:
             err_map = {
                 'bad Content-Length': 'Malformed Content-Length Header.',
-                'illegal request line': 'Malformed Request-Line.',
                 'illegal header line': 'Illegal header line.',
             }
-            err_str = [v for k, v in err_map.items() if k in e.args[0]]
-            err_str = str(e) if len(err_str) == 0 else err_str[0]
+            if 'illegal request line' in e.args[0]:
+                # h11 only says the request line is illegal; recover the
+                # specific reason the native parser used to report.
+                err_str = self._malformed_request_line_detail()
+            else:
+                err_str = next(
+                    (v for k, v in err_map.items() if k in e.args[0]),
+                    str(e),
+                )
             # The peer may already be gone; nothing we can do about that.
             with contextlib.suppress(OSError, errors.FatalSSLAlert):
                 self.simple_response(e.error_status_hint or 400, err_str)
