@@ -26,6 +26,7 @@ environ
 errored
 Faux
 fd
+finalizer
 Fortran
 hardcoded
 hostname
@@ -66,6 +67,7 @@ Refactor
 Refactored
 refactoring
 refactorings
+sdists
 Sep
 sep
 sexualized
@@ -77,11 +79,13 @@ stdout
 subclasses
 submodules
 subpackages
+sunsetting
 symlinked
 syscall
 systemd
+teardown
+templated
 threadpool
-Tidelift
 TLS
 Towncrier
 tox

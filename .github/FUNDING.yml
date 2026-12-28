@@ -2,8 +2,7 @@
 
 github:
 - jaraco
+- julianz-
 - webknjaz
-
-tidelift: pypi/cheroot
 
 ...
