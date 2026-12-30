@@ -1017,7 +1017,7 @@ class HTTPRequest:
             )
             return False
 
-        if mrbs and cl > mrbs:
+        if cl > sys.maxsize or (mrbs and cl > mrbs):
             self.simple_response(
                 '413 Request Entity Too Large',
                 'The entity sent with the request exceeds the maximum '
