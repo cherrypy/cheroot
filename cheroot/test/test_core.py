@@ -1,11 +1,15 @@
 """Tests for managing HTTP issues (malformed requests, etc)."""
 
 import errno
+import io
 import socket
+import sys
 import urllib.parse  # noqa: WPS301
+from types import SimpleNamespace
 
 import pytest
 
+from cheroot.server import HTTPRequest
 from cheroot.test import helper
 
 
@@ -284,26 +288,53 @@ def test_content_length_required(test_client):
     c.close()  # deal with the resource warning
 
 
-@pytest.mark.xfail(
-    reason='https://github.com/cherrypy/cheroot/issues/106',
-    strict=False,  # sometimes it passes
+@pytest.mark.parametrize(
+    ('limit', 'length', 'accepted'),
+    (
+        (4, 3, True),
+        (4, 4, True),
+        (4, 5, False),
+        (0, 5, True),
+        (0, sys.maxsize, True),
+        (0, sys.maxsize + 1, False),
+    ),
 )
+def test_request_body_length_limits(limit, length, accepted):
+    """Check declared lengths without reading or allocating a body."""
+    server = SimpleNamespace(
+        protocol='HTTP/1.1',
+        ssl_adapter=None,
+        max_request_body_size=limit,
+    )
+    conn = SimpleNamespace(wfile=io.BytesIO())
+    req = HTTPRequest(server, conn)
+    req.response_protocol = server.protocol
+    req.inheaders[b'Content-Length'] = str(length).encode('ascii')
+    req.rfile = io.BytesIO(b'\r\n')
+
+    assert req.read_request_headers() is accepted
+    output = conn.wfile.getvalue()
+    if accepted:
+        assert not output
+    else:
+        assert output.startswith(b'HTTP/1.1 413 ')
+        assert b'Connection: close\r\n' in output
+        assert req.close_connection
+
+
 def test_large_request(test_client_with_defaults):
-    """Test GET query with maliciously large Content-Length."""
-    # If the server's max_request_body_size is not set (i.e. is set to 0)
-    # then this will result in an `OverflowError: Python int too large to
-    # convert to C ssize_t` in the server.
-    # We expect that this should instead return that the request is too
-    # large.
+    """Return HTTP 413 when the declared length exceeds the read limit."""
     c = test_client_with_defaults.get_connection()
     c.putrequest('GET', '/hello')
     c.putheader('Content-Length', str(2**64))
     c.endheaders()
 
-    response = c.getresponse()
-    actual_status = response.status
-
-    assert actual_status == HTTP_REQUEST_ENTITY_TOO_LARGE
+    try:
+        with c.getresponse() as response:
+            assert response.status == HTTP_REQUEST_ENTITY_TOO_LARGE
+            assert response.getheader('Connection', '').lower() == 'close'
+    finally:
+        c.close()
 
 
 @pytest.mark.parametrize(
