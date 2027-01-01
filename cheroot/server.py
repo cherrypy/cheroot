@@ -698,14 +698,17 @@ class HTTPRequest:
     def __init__(self, server, conn, proxy_mode=False, strict_mode=True):
         """Initialize HTTP request container instance.
 
-        Args:
-            server (HTTPServer): web server object receiving this request
-            conn (HTTPConnection): HTTP connection object for this request
-            proxy_mode (bool): whether this HTTPServer should behave as a PROXY
+        :param server: web server object receiving this request
+        :type server: HTTPServer
+        :param conn: HTTP connection object for this request
+        :type conn: HTTPConnection
+        :param proxy_mode: whether this HTTPServer should behave as a PROXY
             server for certain requests
-            strict_mode (bool): whether we should return a 400 Bad Request when
+        :type proxy_mode: bool
+        :param strict_mode: whether we should return a 400 Bad Request when
             we encounter a request that a HTTP compliant client should not be
             making
+        :type strict_mode: bool
         """
         self.server = server
         self.conn = conn
@@ -765,9 +768,8 @@ class HTTPRequest:
     def read_request_line(self):  # noqa: C901  # FIXME
         """Read and parse first line of the HTTP request.
 
-        Returns:
-            bool: True if the request line is valid or False if it's malformed.
-
+        :returns: True if the request line is valid or False if it's malformed.
+        :rtype: bool
         """
         # HTTP/1.1 connections are persistent by default. If a client
         # requests a page, then idles (leaves the connection open),
@@ -1279,11 +1281,12 @@ class HTTPConnection:
     def __init__(self, server, sock, makefile=MakeFile):
         """Initialize HTTPConnection instance.
 
-        Args:
-            server (HTTPServer): web server object receiving this request
-            sock (socket._socketobject): the raw socket object (usually
-                TCP) for this connection
-            makefile (file): a fileobject class for reading from the socket
+        :param server: web server object receiving this request
+        :type server: HTTPServer
+        :param sock: the raw socket object (usually TCP) for this connection
+        :type sock: socket._socketobject
+        :param makefile: a fileobject class for reading from the socket
+        :type makefile: file
         """
         self.server = server
         self.socket = sock
@@ -1414,10 +1417,9 @@ class HTTPConnection:
         of the peer, which is only available if the bind address is
         a UNIX domain socket.
 
-        Raises:
-            NotImplementedError: in case of unsupported socket type
-            RuntimeError: in case of SO_PEERCRED lookup unsupported or disabled
-
+        :raises NotImplementedError: in case of unsupported socket type
+        :raises RuntimeError: in case of SO_PEERCRED lookup unsupported or
+            disabled
         """
         PEERCRED_STRUCT_DEF = '3i'
 
@@ -1632,15 +1634,19 @@ class HTTPServer:
     ):
         """Initialize HTTPServer instance.
 
-        Args:
-            bind_addr (tuple): network interface to listen to
-            gateway (Gateway): gateway for processing HTTP requests
-            minthreads (int): minimum number of threads for HTTP thread pool
-            maxthreads (int): maximum number of threads for HTTP thread pool
-            server_name (str): web server name to be advertised via Server
-                HTTP header
-            reuse_port (bool): if True SO_REUSEPORT option would be set to
-                socket
+        :param bind_addr: network interface to listen to
+        :type bind_addr: tuple
+        :param gateway: gateway for processing HTTP requests
+        :type gateway: Gateway
+        :param minthreads: minimum number of threads for HTTP thread pool
+        :type minthreads: int
+        :param maxthreads: maximum number of threads for HTTP thread pool
+        :type maxthreads: int
+        :param server_name: web server name to be advertised via Server
+            HTTP header
+        :type server_name: str
+        :param reuse_port: if True SO_REUSEPORT option would be set to socket
+        :type reuse_port: bool
         """
         self.bind_addr = bind_addr
         self.gateway = gateway
@@ -2324,8 +2330,8 @@ class Gateway:
     def __init__(self, req):
         """Initialize Gateway instance with request.
 
-        Args:
-            req (HTTPRequest): current HTTP request
+        :param req: current HTTP request
+        :type req: HTTPRequest
         """
         self.req = req
 

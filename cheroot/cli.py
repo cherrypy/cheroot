@@ -47,10 +47,10 @@ class TCPSocket(BindLocation):
     def __init__(self, address, port):
         """Initialize.
 
-        Args:
-            address (str): Host name or IP address
-            port (int): TCP port number
-
+        :param address: Host name or IP address
+        :type address: str
+        :param port: TCP port number
+        :type port: int
         """
         self.bind_addr = address, port
 
