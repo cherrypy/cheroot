@@ -837,7 +837,7 @@ class HTTPRequest:
                     error_message,
                 )
 
-    def respond(self):  # noqa: C901  # FIXME
+    def respond(self):
         """Call the gateway and write its iterable output."""
         mrbs = self.server.max_request_body_size
         if self.chunked_read:
@@ -880,15 +880,30 @@ class HTTPRequest:
             self.close_connection = True
             return
 
+        self._finish_request_cycle()
+
+    def _finish_request_cycle(self):
+        """Drain any unread body and prepare the connection for reuse.
+
+        Called once the gateway has responded: consume any of the
+        request body the application left unread, send our own
+        end-of-message if needed, then either start the next h11 cycle
+        (keep-alive) or mark the connection to be closed.
+        """
         while (
             self.h_conn.their_state is h11.SEND_BODY
             and self.h_conn.our_state is not h11.ERROR
         ):
+            # Drain any of the body the application left unread.
             data = self.rfile.read()
+            # Let h11 digest those bytes and advance its state; it
+            # reaches DONE once the whole body has been consumed.
             self._process_next_h11_event(read_new=False)
             if data == EMPTY and self.h_conn.their_state is h11.SEND_BODY:
-                # they didn't send a full body, kill connection,
-                # set our state to ERROR
+                # EOF while h11 still expects body: the client hung up
+                # mid-body, so the connection can't be reused. Mark our
+                # side failed (our_state -> ERROR) to end the loop and
+                # close the connection.
                 self.h_conn.send_failed()
 
         # If we haven't sent our end-of-message data, send it now
