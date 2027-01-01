@@ -104,6 +104,7 @@ __all__ = (
 IS_WINDOWS = platform.system() == 'Windows'
 """Flag indicating whether the app is running under Windows."""
 
+
 IS_GAE = os.getenv('SERVER_SOFTWARE', '').startswith('Google App Engine/')
 """Flag indicating whether the app is running in GAE env.
 
@@ -112,8 +113,10 @@ https://cloud.google.com/appengine/docs/standard/python/tools
 /using-local-server#detecting_application_runtime_environment
 """
 
+
 IS_UID_GID_RESOLVABLE = not IS_WINDOWS and not IS_GAE
 """Indicates whether UID/GID resolution's available under current platform."""
+
 
 if IS_UID_GID_RESOLVABLE:
     try:
@@ -131,11 +134,13 @@ if IS_UID_GID_RESOLVABLE:
 else:
     grp, pwd, struct = None, None, None
 
+
 if IS_WINDOWS and hasattr(socket, 'AF_INET6'):
     if not hasattr(socket, 'IPPROTO_IPV6'):
         socket.IPPROTO_IPV6 = 41
     if not hasattr(socket, 'IPV6_V6ONLY'):
         socket.IPV6_V6ONLY = 27
+
 
 if not hasattr(socket, 'SO_PEERCRED'):
     """
@@ -144,6 +149,7 @@ if not hasattr(socket, 'SO_PEERCRED'):
     specific value could be derived from platform.processor()
     """
     socket.SO_PEERCRED = 21 if IS_PPC else 17
+
 
 LF = b'\n'
 CRLF = b'\r\n'
