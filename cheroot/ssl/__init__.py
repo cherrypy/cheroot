@@ -108,12 +108,12 @@ class Adapter(ABC):
     @abstractmethod
     def get_environ(self):
         """Return WSGI environ entries to be merged into each request."""
-        raise NotImplementedError  # pragma: no cover
+        raise NotImplementedError
 
     @abstractmethod
     def makefile(self, sock, mode='r', bufsize=-1):
         """Return socket file object."""
-        raise NotImplementedError  # pragma: no cover
+        raise NotImplementedError
 
     def _prompt_for_tls_password(self) -> str:
         """Prompt for encrypted private key password interactively."""

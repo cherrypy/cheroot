@@ -15,6 +15,7 @@ requests[use_chardet_on_py3]
 
 # measure test coverage
 coverage >= 6.2
+covdefaults
 jaraco.context
 
 jaraco.text >= 3.1
