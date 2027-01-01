@@ -874,12 +874,12 @@ class HTTPRequest:
             self.conn.wfile.write(bytes_out)
         try:
             self.server.gateway(self).respond()
-            self.ready and self.ensure_headers_sent()
         except errors.MaxSizeExceeded:
             self.simple_response(413, 'Request Entity Too Large')
             self.close_connection = True
             return
 
+        self.ready and self.ensure_headers_sent()
         self._finish_request_cycle()
 
     def _finish_request_cycle(self):
