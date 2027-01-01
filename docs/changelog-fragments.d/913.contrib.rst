@@ -1,0 +1,5 @@
+Enabled the :pypi:`covdefaults` coverage.py plugin, which allows marking
+lines as uncovered per-platform (for example, ``# pragma: win32 no
+cover``). The existing coverage threshold is kept unchanged.
+
+-- by :user:`julianz-`
