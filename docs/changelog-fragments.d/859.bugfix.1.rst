@@ -1,0 +1,6 @@
+Fixed :py:meth:`ThreadPool.grow() <cheroot.workers.threadpool.ThreadPool.grow>`
+hanging when a thread that it had just started took a retirement request
+left by an earlier :py:meth:`ThreadPool.shrink()
+<cheroot.workers.threadpool.ThreadPool.shrink>` call and exited.
+
+-- by :user:`rm-you`
