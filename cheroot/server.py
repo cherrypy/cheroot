@@ -805,8 +805,13 @@ class HTTPRequest:
             elif isinstance(req_line, h11.ConnectionClosed):
                 self.close_connection = True
             else:
-                # TODO
-                raise NotImplementedError('Only expecting Request object here')
+                # h11 only yields a `Request` or `ConnectionClosed` at the
+                # start of a request cycle (it raises `RemoteProtocolError`
+                # otherwise, handled above). Reaching here means h11's
+                # contract changed or broke.
+                raise RuntimeError(
+                    f'Unexpected h11 event at request start: {req_line!r}',
+                )
         except h11.RemoteProtocolError as protocol_error:
             error_messages = {
                 'bad Content-Length': 'Malformed Content-Length Header.',
