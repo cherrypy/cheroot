@@ -653,14 +653,14 @@ class HTTPRequest:
         re-examined here to restore the specific reasons the native
         parser used to give.
         """
-        raw = (self._raw_request_line or EMPTY).strip()
+        b_raw = (self._raw_request_line or EMPTY).strip()
         try:
-            _method, _uri, protocol = raw.split(SPACE, 2)
+            _method, _uri, b_protocol = b_raw.split(SPACE, 2)
         except ValueError:
             return 'Malformed Request-Line'
-        if not protocol.startswith(b'HTTP/'):
+        if not b_protocol.startswith(b'HTTP/'):
             return 'Malformed Request-Line: bad protocol'
-        if len(protocol[len(b'HTTP/') :].split(b'.', 1)) != 2:
+        if len(b_protocol[len(b'HTTP/') :].split(b'.', 1)) != 2:
             return 'Malformed Request-Line: bad version'
         return 'Malformed Request-Line'
 
@@ -807,23 +807,30 @@ class HTTPRequest:
             else:
                 # TODO
                 raise NotImplementedError('Only expecting Request object here')
-        except h11.RemoteProtocolError as e:
-            err_map = {
+        except h11.RemoteProtocolError as protocol_error:
+            error_messages = {
                 'bad Content-Length': 'Malformed Content-Length Header.',
                 'illegal header line': 'Illegal header line.',
             }
-            if 'illegal request line' in e.args[0]:
+            if 'illegal request line' in protocol_error.args[0]:
                 # h11 only says the request line is illegal; recover the
                 # specific reason the native parser used to report.
-                err_str = self._malformed_request_line_detail()
+                error_message = self._malformed_request_line_detail()
             else:
-                err_str = next(
-                    (v for k, v in err_map.items() if k in e.args[0]),
-                    str(e),
+                error_message = next(
+                    (
+                        message
+                        for fragment, message in error_messages.items()
+                        if fragment in protocol_error.args[0]
+                    ),
+                    str(protocol_error),
                 )
             # The peer may already be gone; nothing we can do about that.
             with contextlib.suppress(OSError, errors.FatalSSLAlert):
-                self.simple_response(e.error_status_hint or 400, err_str)
+                self.simple_response(
+                    protocol_error.error_status_hint or 400,
+                    error_message,
+                )
 
     def respond(self):  # noqa: C901  # FIXME
         """Call the gateway and write its iterable output."""
