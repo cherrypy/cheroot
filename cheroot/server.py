@@ -1528,6 +1528,8 @@ class HTTPServer:
 
     _bind_addr = '127.0.0.1'
     _interrupt = None
+    _preparing = False
+    _stop_requested = False
 
     gateway = None
     """A Gateway instance."""
@@ -1662,6 +1664,9 @@ class HTTPServer:
         self.clear_stats()
 
         self._unservicable_conns = queue.Queue()
+        self._preparing = False
+        self._stop_requested = False
+        self._state_lock = threading.Lock()
 
     def clear_stats(self):
         """Reset server stat counters.."""
@@ -1812,18 +1817,50 @@ class HTTPServer:
                 self.interrupt = sys_exit_exc
             raise sys_exit_exc from underlying_interrupt
 
-    def prepare(self):  # noqa: C901  # FIXME
-        """Prepare server to serving requests.
+    def _clear_preparing_state(self):
+        """Reset preparation state after abort or failure."""
+        with self._state_lock:
+            if self._preparing:
+                self._preparing = False
+                self._stop_requested = False
 
-        It binds a socket's port, setups the socket to ``listen()`` and does
-        other preparing things.
-        """
-        self._interrupt = None
+    def _bind_inet_socket(self, msg):
+        """Resolve and bind an AF_INET or AF_INET6 listening socket."""
+        # Get the correct address family for our host (allows IPv6 addresses)
+        host, port = self.bind_addr
+        try:
+            info = socket.getaddrinfo(
+                host,
+                port,
+                socket.AF_UNSPEC,
+                socket.SOCK_STREAM,
+                0,
+                socket.AI_PASSIVE,
+            )
+        except socket.gaierror:
+            sock_type = socket.AF_INET
+            bind_addr = self.bind_addr
 
-        if self.software is None:
-            self.software = '%s Server' % self.version
+            if ':' in host:
+                sock_type = socket.AF_INET6
+                bind_addr = bind_addr + (0, 0)
 
-        # Select the appropriate socket
+            info = [(sock_type, socket.SOCK_STREAM, 0, '', bind_addr)]
+
+        for res in info:
+            af, socktype, proto, _canonname, sa = res
+            try:
+                self.bind(af, socktype, proto)
+                break
+            except socket.error as serr:
+                msg = '%s -- (%s: %s)' % (msg, sa, serr)
+                if self.socket:
+                    self.socket.close()
+                self.socket = None
+        return msg
+
+    def _bind_server_socket(self):
+        """Select and bind the listening socket for this server."""
         self.socket = None
         msg = 'No socket could be created'
         if os.getenv('LISTEN_PID', None):
@@ -1837,55 +1874,59 @@ class HTTPServer:
                 msg = '%s -- (%s: %s)' % (msg, self.bind_addr, serr)
                 raise socket.error(msg) from serr
         else:
-            # AF_INET or AF_INET6 socket
-            # Get the correct address family for our host (allows IPv6
-            # addresses)
-            host, port = self.bind_addr
-            try:
-                info = socket.getaddrinfo(
-                    host,
-                    port,
-                    socket.AF_UNSPEC,
-                    socket.SOCK_STREAM,
-                    0,
-                    socket.AI_PASSIVE,
-                )
-            except socket.gaierror:
-                sock_type = socket.AF_INET
-                bind_addr = self.bind_addr
-
-                if ':' in host:
-                    sock_type = socket.AF_INET6
-                    bind_addr = bind_addr + (0, 0)
-
-                info = [(sock_type, socket.SOCK_STREAM, 0, '', bind_addr)]
-
-            for res in info:
-                af, socktype, proto, _canonname, sa = res
-                try:
-                    self.bind(af, socktype, proto)
-                    break
-                except socket.error as serr:
-                    msg = '%s -- (%s: %s)' % (msg, sa, serr)
-                    if self.socket:
-                        self.socket.close()
-                    self.socket = None
+            msg = self._bind_inet_socket(msg)
 
         if not self.socket:
             raise socket.error(msg)
 
-        # Timeout so KeyboardInterrupt can be caught on Win32
-        self.socket.settimeout(1)
-        self.socket.listen(self.request_queue_size)
+    def prepare(self):
+        """Prepare server to serving requests.
 
-        # must not be accessed once stop() has been called
-        self._connections = connections.ConnectionManager(self)
+        It binds a socket's port, setups the socket to ``listen()`` and does
+        other preparing things.
+        """
+        with contextlib.ExitStack() as stack:
+            with self._state_lock:
+                self._preparing = True
+                self._stop_requested = False
+            stack.callback(self._clear_preparing_state)
 
-        # Create worker threads
-        self.requests.start()
+            self._interrupt = None
 
-        self.ready = True
-        self._start_time = time.time()
+            if self.software is None:
+                self.software = '%s Server' % self.version
+
+            self._bind_server_socket()
+
+            with self._state_lock:
+                stop_requested = self._stop_requested
+            if stop_requested:
+                if hasattr(self.socket, 'close'):
+                    self.socket.close()
+                self.socket = None
+                return
+
+            # Timeout so KeyboardInterrupt can be caught on Win32
+            self.socket.settimeout(1)
+            self.socket.listen(self.request_queue_size)
+
+            # must not be accessed once stop() has been called
+            self._connections = connections.ConnectionManager(self)
+
+            # Create worker threads
+            self.requests.start()
+
+            with self._state_lock:
+                if self._stop_requested:
+                    stop_during_prepare = True
+                else:
+                    self.ready = True
+                    self._start_time = time.time()
+                    self._preparing = False
+                    stop_during_prepare = False
+
+            if stop_during_prepare:
+                self._shutdown_resources()
 
     def _serve_unservicable(self):
         """Serve connections we can't handle a 503."""
@@ -1917,7 +1958,8 @@ class HTTPServer:
         # This thread will handle unservicable connections, as added to
         # self._unservicable_conns queue. It will run forever, until
         # self.stop() tells it to shut down.
-        threading.Thread(target=self._serve_unservicable).start()
+        if self.ready and not self.interrupt:
+            threading.Thread(target=self._serve_unservicable).start()
 
         while self.ready and not self.interrupt:
             try:
@@ -2257,12 +2299,15 @@ class HTTPServer:
         self.stop()
         self._interrupt = interrupt
 
-    def stop(self):  # noqa: C901  # FIXME
+    def stop(self):
         """Gracefully shutdown a server that is serving forever."""
-        if not self.ready:
-            return  # already stopped
-
-        self.ready = False
+        with self._state_lock:
+            if self._preparing:
+                self._stop_requested = True
+                return
+            if not self.ready:
+                return  # already stopped
+            self.ready = False
 
         # This tells the thread that handles unservicable connections to shut
         # down:
@@ -2272,50 +2317,57 @@ class HTTPServer:
             self._run_time += time.time() - self._start_time
         self._start_time = None
 
+        self._shutdown_resources()
+
+    def _shutdown_resources(self):
+        """Tear down connections, listening socket, and worker threads."""
         self._connections.stop()
 
         sock = getattr(self, 'socket', None)
         if sock:
             if not isinstance(self.bind_addr, (str, bytes)):
-                # Touch our own socket to make accept() return immediately.
-                try:
-                    host, port = sock.getsockname()[:2]
-                except socket.error as ex:
-                    if ex.args[0] not in errors.socket_errors_to_ignore:
-                        # Changed to use error code and not message
-                        # See
-                        # https://github.com/cherrypy/cherrypy/issues/860.
-                        raise
-                else:
-                    # Note that we're explicitly NOT using AI_PASSIVE,
-                    # here, because we want an actual IP to touch.
-                    # localhost won't work if we've bound to a public IP,
-                    # but it will if we bound to '0.0.0.0' (INADDR_ANY).
-                    for res in socket.getaddrinfo(
-                        host,
-                        port,
-                        socket.AF_UNSPEC,
-                        socket.SOCK_STREAM,
-                    ):
-                        af, socktype, proto, _canonname, _sa = res
-                        s = None
-                        try:
-                            s = socket.socket(af, socktype, proto)
-                            # See
-                            # https://groups.google.com/group/cherrypy-users/
-                            #     browse_frm/thread/bbfe5eb39c904fe0
-                            s.settimeout(1.0)
-                            s.connect((host, port))
-                            s.close()
-                        except socket.error:
-                            if s:
-                                s.close()
+                self._touch_listening_socket(sock)
             if hasattr(sock, 'close'):
                 sock.close()
             self.socket = None
 
         self._connections.close()
         self.requests.stop(self.shutdown_timeout)
+
+    @staticmethod
+    def _touch_listening_socket(sock):
+        """Connect to the listening socket to unblock accept()."""
+        try:
+            host, port = sock.getsockname()[:2]
+        except socket.error as ex:
+            if ex.args[0] not in errors.socket_errors_to_ignore:
+                # Changed to use error code and not message
+                # See https://github.com/cherrypy/cherrypy/issues/860.
+                raise
+            return
+
+        # Note that we're explicitly NOT using AI_PASSIVE, here, because we
+        # want an actual IP to touch. localhost won't work if we've bound to a
+        # public IP, but it will if we bound to '0.0.0.0' (INADDR_ANY).
+        for res in socket.getaddrinfo(
+            host,
+            port,
+            socket.AF_UNSPEC,
+            socket.SOCK_STREAM,
+        ):
+            af, socktype, proto, _canonname, _sa = res
+            s = None
+            try:
+                s = socket.socket(af, socktype, proto)
+                # See
+                # https://groups.google.com/group/cherrypy-users/
+                #     browse_frm/thread/bbfe5eb39c904fe0
+                s.settimeout(1.0)
+                s.connect((host, port))
+                s.close()
+            except socket.error:
+                if s:
+                    s.close()
 
 
 class Gateway:
