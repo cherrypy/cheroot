@@ -1,4 +1,4 @@
 Converted Google-style ("napoleon") docstrings to native Sphinx
-field-list syntax for a consistent style across the codebase.
+field-list syntax for a consistent style across cheroot.
 
 -- by :user:`julianz-`
