@@ -308,7 +308,7 @@ class ThreadPool:
         """Put request into queue.
 
         :param obj: HTTP connection waiting to be processed
-        :type obj: :py:class:`~cheroot.server.HTTPConnection`
+        :type obj: cheroot.server.HTTPConnection
         """
         self._queue.put(obj, block=True, timeout=self._queue_put_timeout)
 
