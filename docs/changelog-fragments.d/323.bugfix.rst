@@ -1,0 +1,4 @@
+Fixed the server shutdown passing a negative timeout when it waited for worker
+threads after the shutdown deadline had already passed.
+
+-- by :user:`M-Colley`
