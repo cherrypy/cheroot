@@ -1,0 +1,5 @@
+Fixed a :py:exc:`TypeError` that was raised when reading from a non-blocking
+socket that had no data available yet. Such reads now return
+:py:data:`None`.
+
+-- by :user:`M-Colley`
