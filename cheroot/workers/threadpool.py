@@ -58,9 +58,8 @@ class WorkerThread(threading.Thread):
     def __init__(self, server):
         """Initialize WorkerThread instance.
 
-        Args:
-            server (cheroot.server.HTTPServer): web server object
-                receiving this request
+        :param server: web server object receiving this request
+        :type server: cheroot.server.HTTPServer
         """
         self.ready = False
         self.server = server
@@ -249,15 +248,16 @@ class ThreadPool:
     ):
         """Initialize HTTP requests queue instance.
 
-        Args:
-            server (cheroot.server.HTTPServer): web server object
-                receiving this request
-            min (int): minimum number of worker threads
-            max (int): maximum number of worker threads (-1/inf for no max)
-            accepted_queue_size (int): maximum number of active
-                requests in queue
-            accepted_queue_timeout (int): timeout for putting request
-                into queue
+        :param server: web server object receiving this request
+        :type server: cheroot.server.HTTPServer
+        :param min: minimum number of worker threads
+        :type min: int
+        :param max: maximum number of worker threads (-1/inf for no max)
+        :type max: int
+        :param accepted_queue_size: maximum number of active requests in queue
+        :type accepted_queue_size: int
+        :param accepted_queue_timeout: timeout for putting request into queue
+        :type accepted_queue_timeout: int
 
         :raises ValueError: if the min/max values are invalid
         :raises TypeError: if the max is not an integer or inf
@@ -307,9 +307,8 @@ class ThreadPool:
     def put(self, obj):
         """Put request into queue.
 
-        Args:
-            obj (:py:class:`~cheroot.server.HTTPConnection`): HTTP connection
-                waiting to be processed
+        :param obj: HTTP connection waiting to be processed
+        :type obj: cheroot.server.HTTPConnection
         """
         self._queue.put(obj, block=True, timeout=self._queue_put_timeout)
 
@@ -362,8 +361,8 @@ class ThreadPool:
     def stop(self, timeout=5):
         """Terminate all worker threads.
 
-        Args:
-            timeout (int): time to wait for threads to stop gracefully
+        :param timeout: time to wait for threads to stop gracefully
+        :type timeout: int
         """
         # for compatability, negative timeouts are treated like None
         # TODO: treat negative timeouts like already expired timeouts

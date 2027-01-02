@@ -57,22 +57,31 @@ class Server(server.HTTPServer):
     ):
         """Initialize WSGI Server instance.
 
-        Args:
-            bind_addr (tuple): network interface to listen to
-            wsgi_app (callable): WSGI application callable
-            numthreads (int): number of threads for WSGI thread pool
-            server_name (str): web server name to be advertised via
-                Server HTTP header
-            max (int): maximum number of worker threads
-            request_queue_size (int): the 'backlog' arg to
-                socket.listen(); max queued connections
-            timeout (int): the timeout in seconds for accepted connections
-            shutdown_timeout (int): the total time, in seconds, to
-                wait for worker threads to cleanly exit
-            accepted_queue_size (int): maximum number of active
-                requests in queue
-            accepted_queue_timeout (int): timeout for putting request
-                into queue
+        :param bind_addr: network interface to listen to
+        :type bind_addr: tuple
+        :param wsgi_app: WSGI application callable
+        :type wsgi_app: callable
+        :param numthreads: number of threads for WSGI thread pool
+        :type numthreads: int
+        :param server_name: web server name to be advertised via
+            Server HTTP header
+        :type server_name: str
+        :param max: maximum number of worker threads
+        :type max: int
+        :param request_queue_size: the 'backlog' arg to
+            socket.listen(); max queued connections
+        :type request_queue_size: int
+        :param timeout: the timeout in seconds for accepted connections
+        :type timeout: int
+        :param shutdown_timeout: the total time, in seconds, to
+            wait for worker threads to cleanly exit
+        :type shutdown_timeout: int
+        :param accepted_queue_size: maximum number of active
+            requests in queue
+        :type accepted_queue_size: int
+        :param accepted_queue_timeout: timeout for putting request
+            into queue
+        :type accepted_queue_timeout: int
         """
         super(Server, self).__init__(
             bind_addr,
@@ -110,8 +119,8 @@ class Gateway(server.Gateway):
     def __init__(self, req):
         """Initialize WSGI Gateway instance with request.
 
-        Args:
-            req (HTTPRequest): current HTTP request
+        :param req: current HTTP request
+        :type req: HTTPRequest
         """
         super(Gateway, self).__init__(req)
         self.started_response = False
@@ -122,10 +131,8 @@ class Gateway(server.Gateway):
     def gateway_map(cls):
         """Create a mapping of gateways and their versions.
 
-        Returns:
-            dict[tuple[int,int],class]: map of gateway version and
-                corresponding class
-
+        :returns: map of gateway version and corresponding class
+        :rtype: dict[tuple[int,int],type]
         """
         return {gw.version: gw for gw in cls.__subclasses__()}
 
@@ -363,9 +370,8 @@ class PathInfoDispatcher:
     def __init__(self, apps):
         """Initialize path info WSGI app dispatcher.
 
-        Args:
-            apps (dict[str,object]|list[tuple[str,object]]): URI prefix
-                and WSGI app pairs
+        :param apps: URI prefix and WSGI app pairs
+        :type apps: dict[str,object]|list[tuple[str,object]]
         """
         with contextlib.suppress(AttributeError):
             apps = list(apps.items())
@@ -385,15 +391,15 @@ class PathInfoDispatcher:
 
         Ref: :pep:`3333`
 
-        Args:
-            environ (Mapping): a dict containing WSGI environment variables
-            start_response (callable): function, which sets response
-                status and headers
+        :param environ: a dict containing WSGI environment variables
+        :type environ: Mapping
+        :param start_response: function, which sets response
+            status and headers
+        :type start_response: callable
 
-        Returns:
-            list[bytes]: iterable containing bytes to be returned in
-                HTTP response body
-
+        :returns: iterable containing bytes to be returned in
+            HTTP response body
+        :rtype: list[bytes]
         """
         path = environ['PATH_INFO'] or '/'
         for p, app in self.apps:

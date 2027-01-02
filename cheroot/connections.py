@@ -132,9 +132,9 @@ class ConnectionManager:
     def __init__(self, server):
         """Initialize ConnectionManager object.
 
-        Args:
-            server (cheroot.server.HTTPServer): web server object
-                that uses this ConnectionManager instance.
+        :param server: web server object that uses this
+            ConnectionManager instance.
+        :type server: cheroot.server.HTTPServer
         """
         self._serving = False
         self._stop_requested = False
@@ -199,9 +199,9 @@ class ConnectionManager:
     def run(self, expiration_interval):
         """Run the connections selector indefinitely.
 
-        Args:
-            expiration_interval (float): Interval, in seconds, at which
-                connections will be checked for expiration.
+        :param expiration_interval: Interval, in seconds, at which
+            connections will be checked for expiration.
+        :type expiration_interval: float
 
         Connections that are ready to process are submitted via
         self.server.process_conn()
