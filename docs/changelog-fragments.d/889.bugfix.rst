@@ -1,0 +1,3 @@
+:issue:`889`: Fixed :meth:`ThreadPool.stop() <cheroot.workers.threadpool.ThreadPool.stop>`
+blocking on a full bounded request queue before enforcing ``shutdown_timeout``
+and closing stuck connections -- by :user:`Nurik0016`.

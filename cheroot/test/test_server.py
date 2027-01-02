@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import urllib.parse  # noqa: WPS301
 import uuid
@@ -627,3 +628,129 @@ def test_overload_thread_does_not_leak():
     # We use special exit code to indicate success, rather than normal zero, so
     # the test doesn't acidentally pass:
     assert process.returncode == SUCCESSFUL_SUBPROCESS_EXIT
+
+
+def test_threadpool_stop_does_not_block_on_full_bounded_queue():
+    """``ThreadPool.stop()`` honors ``timeout`` when a bounded queue is full.
+
+    Regression test for issue #889.
+    """
+    worker_busy = threading.Event()
+    slow_conn_shutdown = threading.Event()
+
+    class _DummyRFile:
+        closed = False
+        bytes_read = 0
+
+    class _DummyWFile:
+        bytes_written = 0
+
+    class _SlowSocket:
+        def shutdown(self, how=None):
+            slow_conn_shutdown.set()
+
+    class _SlowConn:
+        rfile = _DummyRFile()
+        wfile = _DummyWFile()
+        socket = _SlowSocket()
+        requests_seen = 0
+        remote_addr = '127.0.0.1'
+        remote_port = 0
+
+        def communicate(self):
+            worker_busy.set()
+            # Block until stop() forces the socket closed.
+            slow_conn_shutdown.wait(timeout=5)
+            return False
+
+        def close(self):
+            pass
+
+    class _FastConn:
+        rfile = _DummyRFile()
+        wfile = _DummyWFile()
+        requests_seen = 0
+        remote_addr = '127.0.0.1'
+        remote_port = 0
+
+        def communicate(self):
+            return False
+
+        def close(self):
+            pass
+
+    server = types.SimpleNamespace(
+        stats={'Enabled': False, 'Worker Threads': {}},
+        error_log=lambda *args, **kwargs: None,
+        interrupt=None,
+    )
+    pool = ThreadPool(
+        server=server,
+        min=1,
+        max=1,
+        accepted_queue_size=1,
+        accepted_queue_timeout=1,
+    )
+    server.requests = pool
+    pool.start()
+
+    # Occupy the sole worker thread with a slow connection.
+    pool.put(_SlowConn())
+    assert worker_busy.wait(timeout=2)
+
+    # Fill the bounded queue (size 1) with a second connection.
+    pool.put(_FastConn())
+    assert pool.qsize == 1
+
+    stop_done = threading.Event()
+    started = time.monotonic()
+
+    def _run_stop():
+        pool.stop(timeout=0.1)
+        stop_done.set()
+
+    stopper = threading.Thread(target=_run_stop, daemon=True)
+    stopper.start()
+
+    finished = stop_done.wait(timeout=2)
+    elapsed = time.monotonic() - started
+    if not finished:
+        # Unblock worker so thread does not leak if the test fails.
+        slow_conn_shutdown.set()
+        stopper.join(timeout=2)
+
+    assert finished
+    assert slow_conn_shutdown.is_set()
+    assert elapsed < 1.5
+
+
+def test_threadpool_bounded_queue_enforces_limit_and_unblocks_on_get():
+    """Bounded ``ThreadPool`` enforces ``accepted_queue_size`` and wakes waiters."""
+    pool = ThreadPool(
+        server=None,
+        min=1,
+        max=1,
+        accepted_queue_size=1,
+        accepted_queue_timeout=0.1,
+    )
+    pool.put('first')
+    assert pool.qsize == 1
+
+    with pytest.raises(queue.Full):
+        pool.put('second')
+
+    unblocked = threading.Event()
+    pool._queue_put_timeout = 2
+
+    def _delayed_get():
+        time.sleep(0.05)
+        assert pool.get() == 'first'
+        unblocked.set()
+
+    consumer = threading.Thread(target=_delayed_get)
+    consumer.start()
+    pool.put('second')
+    consumer.join(timeout=2)
+
+    assert unblocked.is_set()
+    assert pool.get() == 'second'
