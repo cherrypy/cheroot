@@ -284,9 +284,10 @@ class ThreadPool:
         self.min = min
         self.max = max
         self._threads = []
-        self._queue = queue.Queue(maxsize=accepted_queue_size)
+        self._accepted_queue_size = accepted_queue_size
+        self._queue = queue.Queue()
         self._queue_put_timeout = accepted_queue_timeout
-        self.get = self._queue.get
+        self._queue_not_full = threading.Condition()
         self._pending_shutdowns = collections.deque()
 
     def start(self):
@@ -304,13 +305,40 @@ class ThreadPool:
         idles = len([t for t in self._threads if t.conn is None])
         return max(idles - len(self._pending_shutdowns), 0)
 
+    def get(self, *args, **kwargs):
+        """Retrieve the next item from the queue."""
+        item = self._queue.get(*args, **kwargs)
+        if self._accepted_queue_size > 0:
+            with self._queue_not_full:
+                self._queue_not_full.notify()
+        return item
+
     def put(self, obj):
         """Put request into queue.
 
         :param obj: HTTP connection waiting to be processed
         :type obj: cheroot.server.HTTPConnection
         """
-        self._queue.put(obj, block=True, timeout=self._queue_put_timeout)
+        if self._accepted_queue_size <= 0:
+            self._queue.put(obj)
+            return
+
+        timeout = self._queue_put_timeout
+        if timeout is not None and timeout < 0:
+            raise ValueError("'timeout' must be a non-negative number")
+
+        with self._queue_not_full:
+            if timeout is None:
+                while self._queue.qsize() >= self._accepted_queue_size:
+                    self._queue_not_full.wait()
+            else:
+                endtime = time.monotonic() + timeout
+                while self._queue.qsize() >= self._accepted_queue_size:
+                    remaining = endtime - time.monotonic()
+                    if remaining <= 0.0:
+                        raise queue.Full
+                    self._queue_not_full.wait(remaining)
+            self._queue.put(obj)
 
     def _clear_dead_threads(self):
         # Remove any dead threads from our list
